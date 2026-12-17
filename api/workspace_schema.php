@@ -85,6 +85,49 @@ function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
         FOREIGN KEY (project_id) REFERENCES workspace_order_projects(id)
     )$engine");
 
+    // Additive upgrades for both existing SQLite installations and cPanel MySQL.
+    $columns = [
+        'workspace_products' => ['trackable' => 'INT NOT NULL DEFAULT 0'],
+        'workspace_orders' => ['is_purchase' => 'INT NOT NULL DEFAULT 0', 'billing_snapshot' => 'TEXT NULL',
+            'received_at' => 'DATETIME NULL'],
+        'workspace_order_lines' => ['trackable' => 'INT NOT NULL DEFAULT 0'],
+        'workspace_invoice_payments' => ['account_paid_to' => "VARCHAR(150) NOT NULL DEFAULT ''",
+            'payee' => "VARCHAR(150) NOT NULL DEFAULT ''"]
+    ];
+    foreach ($columns as $table => $fields) {
+        $existing = $sqlite
+            ? array_column($pdo->query("PRAGMA table_info($table)")->fetchAll(PDO::FETCH_ASSOC), 'name')
+            : $pdo->query("SHOW COLUMNS FROM $table")->fetchAll(PDO::FETCH_COLUMN);
+        foreach (array_diff_key($fields, array_flip($existing)) as $field => $definition) {
+            try {
+                $pdo->exec("ALTER TABLE $table ADD COLUMN $field $definition");
+            } catch (PDOException $e) {
+                // Another first request can finish the same migration concurrently.
+                if (stripos($e->getMessage(), 'duplicate column') === false) throw $e;
+            }
+        }
+    }
+    // Holder 0 represents the storeroom. All other holders are employee IDs.
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_stock (
+        product_id INT NOT NULL,
+        holder_id INT NOT NULL,
+        quantity_units BIGINT NOT NULL,
+        PRIMARY KEY (product_id, holder_id),
+        FOREIGN KEY (product_id) REFERENCES workspace_products(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_stock_moves (
+        id $id,
+        product_id INT NOT NULL,
+        order_id INT NULL,
+        from_holder INT NULL,
+        to_holder INT NOT NULL,
+        quantity_units BIGINT NOT NULL,
+        recorded_by INT NOT NULL,
+        moved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (order_id) REFERENCES workspace_orders(id),
+        FOREIGN KEY (product_id) REFERENCES workspace_products(id)
+    )$engine");
+
     // Carry forward project IDs and statuses from installations with one project per order.
     $legacyTable = $sqlite
         ? "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_projects'"

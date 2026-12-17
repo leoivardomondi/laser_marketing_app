@@ -7,6 +7,14 @@ const SalesShare = {
     return /^[1-9]\d{7,14}$/.test(digits) ? digits : '';
   },
 
+  download(file) {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = file.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  },
+
   async open(doc) {
     const host = document.createElement('div');
     host.className = 'workspace';
@@ -38,7 +46,7 @@ const SalesShare = {
     const dialog = find('dialog'), message = find('textarea'), phone = find('input');
     const status = find('[role=status]'), error = find('[role=alert]');
     const due = doc.paid == null ? '' : ' Balance due is ' + Workspace.money(Math.max(0, doc.total - doc.paid)) + '.';
-    message.value = `Hello${doc.name ? ' ' + doc.name : ''}, please find attached your ${doc.type.toLowerCase()} ${doc.ref} from ${doc.business?.name || 'LaserTag Pro'} for ${Workspace.money(doc.total)}.${due} Thank you!`;
+    message.value = `Hello${doc.name ? ' ' + doc.name : ''}, please find attached ${doc.purchase ? 'our' : 'your'} ${doc.type.toLowerCase()} ${doc.ref} from ${doc.business?.name || 'LaserTag Pro'} for ${Workspace.money(doc.total)}.${due} Thank you!`;
     phone.value = doc.phone || '';
     find('[data-close]').onclick = () => dialog.close();
     dialog.onclose = () => host.remove();
@@ -57,13 +65,7 @@ const SalesShare = {
     }
     if (!dialog.open) return;
     status.textContent = file.name;
-    const download = () => {
-      const link = document.createElement('a');
-      link.href = URL.createObjectURL(file);
-      link.download = file.name;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-    };
+    const download = () => this.download(file);
     find('[data-download]').onclick = download;
     for (const button of host.querySelectorAll('button')) button.disabled = false;
     for (const target of ['app','web']) {
@@ -126,7 +128,7 @@ const SalesShare = {
       if (line) lines.push(line);
       return lines;
     }
-    function start(first) {
+    function start(first, items = true) {
       ctx.fillStyle = 'white';
       ctx.fillRect(0, 0, 595, 842);
       text(doc.business?.name || 'LaserTag Pro', 38, 52, 18, 280, true, false, teal);
@@ -135,12 +137,13 @@ const SalesShare = {
       text([doc.ref, doc.date?.slice(0, 10)].filter(Boolean).join('   /   '), 557, 72, 11, 220, true, true, teal);
       y = 104;
       if (first) {
-        text('CUSTOMER', 38, y, 9, 180, true, false, muted);
+        text(doc.purchase ? 'SUPPLIER' : 'CUSTOMER', 38, y, 9, 180, true, false, muted);
         for (const line of wrap([doc.name, doc.phone, doc.address].filter(Boolean).join(' · ').replace(/\s+/g, ' '), 505)) {
           text(line, 38, y += 16, 11, 519);
         }
         y += 26;
       }
+      if (!items) return;
       ctx.fillStyle = teal;
       ctx.fillRect(38, y, 519, 29);
       for (const [title,x] of [['Product or service',47],['Qty',315],['Unit (KES)',425],['Amount (KES)',548]]) {
@@ -167,11 +170,30 @@ const SalesShare = {
       ctx.fillStyle = '#dae4ed';
       ctx.fillRect(38, y, 519, 1);
     }
+    if (doc.payments?.length) {
+      for (const [index, payment] of doc.payments.entries()) {
+        if (y > 714) { await finish(); start(false, false); }
+        if (!index || y === 104) {
+          y += 30;
+          text('PAYMENT DATE', 47, y, 10, 130, true, false, teal);
+          text('METHOD / REFERENCE', 188, y, 10, 200, true, false, teal);
+          text('AMOUNT PAID', 548, y, 10, 120, true, true, teal);
+        }
+        y += 21;
+        text(payment.paid_at.slice(0, 10), 47, y, 11, 125);
+        text(payment.method + ' / ' + payment.reference, 188, y, 10, 207);
+        text(Workspace.money(payment.amount_cents), 548, y, 11, 142, false, true);
+      }
+    }
     const totals = [];
     if (doc.discount) totals.push(['Discount', -doc.discount]);
     totals.push(['Total', doc.total]);
-    if (doc.paid != null) totals.push(['Paid', doc.paid], ['Balance due', Math.max(0, doc.total - doc.paid)]);
-    if (y + totals.length * 27 + 12 > 780) { await finish(); start(false); }
+    if (doc.paid != null) totals.push(['Amount paid', doc.paid], ['Balance due', Math.max(0, doc.total - doc.paid)]);
+    if (y + totals.length * 27 + 12 > 780) { await finish(); start(false, false); }
+    if (doc.payments) {
+      const state = Number(doc.paid) >= Number(doc.total) ? 'PAID' : Number(doc.paid) ? 'PARTIALLY PAID' : 'UNPAID';
+      text(state, 47, y + 37, 12, 175, true, false, teal);
+    }
     y += 10;
     for (const [label, value] of totals) {
       y += 27;

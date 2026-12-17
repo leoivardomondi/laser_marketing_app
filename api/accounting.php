@@ -252,12 +252,14 @@ if ($action === 'summary') {
         $rev = $revStmt->fetch();
 
         $invoiceStmt = $pdo->prepare('SELECT COUNT(*) AS invoice_count, COALESCE(SUM(total_cents), 0) AS billed_cents,
-            COALESCE(SUM(total_cents - paid_cents), 0) AS due_cents FROM workspace_invoices WHERE DATE(issued_at) BETWEEN ? AND ?');
+            COALESCE(SUM(total_cents - paid_cents), 0) AS due_cents FROM workspace_invoices WHERE order_id IN (SELECT id FROM workspace_orders WHERE is_purchase = 0) AND DATE(issued_at) BETWEEN ? AND ?');
         $invoiceStmt->execute([$dateFrom, $dateTo]);
         $invoiced = $invoiceStmt->fetch();
 
         $invoicePayments = $pdo->prepare('SELECT COALESCE(SUM(amount_cents), 0)
-            FROM workspace_invoice_payments WHERE DATE(paid_at) BETWEEN ? AND ?');
+            FROM workspace_invoice_payments WHERE invoice_id IN (
+                SELECT i.id FROM workspace_invoices i JOIN workspace_orders o ON o.id = i.order_id WHERE o.is_purchase = 0
+            ) AND DATE(paid_at) BETWEEN ? AND ?');
         $invoicePayments->execute([$dateFrom, $dateTo]);
         $grossBilled = (float)($rev['gross_billed_revenue'] ?? 0) + (float)$invoiced['billed_cents'] / 100;
         $collectedRev = (float)($rev['collected_revenue'] ?? 0) + (float)$invoicePayments->fetchColumn() / 100;
@@ -360,6 +362,9 @@ if ($action === 'summary') {
             FROM accounting_expenses
         ")->fetch() ?: [];
 
+        $capTotals['product_purchases_total'] += (float)$pdo->query(
+            'SELECT COALESCE(SUM(total_cents), 0) FROM workspace_orders WHERE is_purchase = 1 AND received_at IS NOT NULL'
+        )->fetchColumn() / 100;
         $totalCapitalPool = (float)($capTotals['total_capital_pool'] ?? 0);
         $shRows = $pdo->query("
             SELECT

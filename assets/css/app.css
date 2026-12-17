@@ -719,6 +719,12 @@ body {
 .ws-sales-totals .ws-total:first-child { color: var(--ws-primary); font-weight: 700; }
 .ws-lock { border-top: 1px solid var(--ws-border); padding-top: .75rem; color: var(--ws-muted); font-size: .9rem; }
 .ws-line .ws-item-name { display: grid; gap: .35rem; justify-items: start; }
+.workspace label.ws-track { display: flex; gap: .55rem; align-items: center; cursor: pointer; grid-column: 1 / -1; }
+.workspace .ws-track input[type=checkbox] { width: 1.15rem; min-height: 1.15rem; height: 1.15rem; accent-color: var(--ws-primary); }
+.ws-transfer { border-top: 1px solid var(--ws-border); padding-top: .75rem; }
+.ws-transfer summary { cursor: pointer; color: var(--ws-primary); font-weight: 650; }
+.ws-transfer[open] summary { margin-bottom: .75rem; }
+.ws-status[data-status="received"] { color: #14665e; background: #dbf3e7; }
 .ws-list { overflow: hidden; }
 .ws-row {
   width: 100%;
