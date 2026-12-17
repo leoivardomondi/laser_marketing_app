@@ -1,6 +1,6 @@
 const Workspace = {
   request: 0,
-  titles: { purchases: 'Purchases', stock: 'Stock', contacts: 'Contacts', sales: 'Sales', invoices: 'Invoices', projects: 'Projects', employees: 'Employees' },
+  titles: { expenses: 'Expenses', purchases: 'Purchases', stock: 'Stock', contacts: 'Contacts', sales: 'Sales', invoices: 'Invoices', projects: 'Projects', employees: 'Employees' },
 
   can(section) {
     const role = App.currentUser?.role;
@@ -66,7 +66,8 @@ const Workspace = {
   },
 
   async api(action, params = {}, payload = null) {
-    const url = 'api/workspace.php?' + new URLSearchParams({ action, ...params });
+    const endpoint = ['expenses','unlock_expense','lock_expense','create_expense','update_expense','update_expense_status','cancel_expense','restore_expense'].includes(action) ? 'accounting' : 'workspace';
+    const url = 'api/' + endpoint + '.php?' + new URLSearchParams({ action, ...params });
     const response = await fetch(url, {
       method: payload === null ? 'GET' : 'POST',
       headers: App.getAuthHeaders(payload === null ? {} : { 'Content-Type': 'application/json' }),
@@ -98,10 +99,10 @@ const Workspace = {
   },
 
   async open(section, id = 0, contactId = 0, share = false) {
-    const access = { purchase: 'purchases', purchase_edit: 'purchases', contact: 'contacts', contact_edit: 'contacts', quote: 'sales', order: 'sales', order_edit: 'sales', invoice: 'invoices', project: 'projects' };
+    const access = { expense: 'expenses', expense_edit: 'expenses', purchase: 'purchases', purchase_edit: 'purchases', contact: 'contacts', contact_edit: 'contacts', quote: 'sales', order: 'sales', order_edit: 'sales', invoice: 'invoices', project: 'projects' };
     if (!this.can(access[section] || section)) return;
     const ticket = ++this.request;
-    if (['accounting', 'expenses'].includes(section)) {
+    if (section === 'accounting') {
       this.accounting(section);
       return;
     }
@@ -110,6 +111,7 @@ const Workspace = {
     this.frame(heading, '<p class="ws-empty" role="status">Loading…</p>');
     App.switchView('workspace', ['sales', 'invoices', 'projects'].includes(module) ? module : '');
     try {
+      if (module === 'expenses') return await this.expenseView(section, Number(id), ticket);
       let data;
       const purchase = section === 'purchase_edit';
       if (section === 'quote' || section === 'order_edit' || purchase) {
@@ -161,11 +163,13 @@ const Workspace = {
   },
 
   status(value) {
-    const labels = { draft: 'Draft quote', confirmed: 'Sales order', unpaid: 'Unpaid', received: 'Received', ordered: 'Purchase order', request: 'Draft purchase', partial: 'Partially paid', paid: 'Paid', planned: 'Planned', in_progress: 'In progress', completed: 'Completed', personal: 'Personal', business: 'Business' };
+    const labels = { approved:'Approved', cancelled:'Cancelled', pending:'Pending', rejected:'Rejected', healthy:'Healthy', service_due:'Needs service', faulty:'Faulty',
+      accepted:'Accepted', paused:'Paused', stopped:'Stopped', backorder:'Backorder', finished:'Finished', draft: 'Draft quote', confirmed: 'Sales order', unpaid: 'Unpaid', received: 'Received', ordered: 'Purchase order', request: 'Draft purchase', partial: 'Partially paid', paid: 'Paid', planned: 'Planned', in_progress: 'In progress', completed: 'Completed', personal: 'Personal', business: 'Business' };
     return `<span class="ws-status" data-status="${App.esc(value)}">${App.esc(labels[value] || value)}</span>`;
   },
 
   invoiceStatus(row) {
+    if (row.invoice_cancelled_at || row.cancelled_at) return 'cancelled';
     if (Number(row.paid_cents) >= Number(row.total_cents)) return 'paid';
     return Number(row.paid_cents) ? 'partial' : 'unpaid';
   },
@@ -187,7 +191,7 @@ const Workspace = {
       sales: this.button('Vehicle bookings', "App.switchView('sales')") + this.button('New quote', "Workspace.open('quote')", 'primary'),
       employees: App.hasModuleAccess('app_admin') ? this.button('Manage users', "App.switchView('admin'); App.switchAdminSubTab('users')") : ''
     };
-    const empty = { contacts: 'Create a contact to start a quote.', sales: 'Create your first quotation.', invoices: 'Create an invoice from a confirmed order.', projects: 'Confirmed sales orders with services appear here as projects.', employees: 'No employees found.' };
+    const empty = { contacts: 'Create a contact to start a quote.', sales: 'Create your first quotation.', invoices: 'Create an invoice from a confirmed order.', projects: 'Confirmed sales orders appear here for installers to accept.', employees: 'No employees found.' };
     if (section === 'purchases') {
       const actions = this.button('Purchase ledger', "Workspace.accounting('purchases')") +
         (this.can('stock') ? this.button('Stock', "Workspace.open('stock')") : '') +
@@ -207,9 +211,9 @@ const Workspace = {
             this.status(row.kind), `Workspace.open('contact', ${id})`);
         case 'invoices':
           return this.row(this.ref('INV', id), (Number(row.is_purchase) ? 'Supplier · ' : 'Customer · ') + row.customer_name + ' · ' + row.issued_at.slice(0, 10),
-            this.status(this.invoiceStatus(row)) + '<strong>' + this.money(row.total_cents) + '</strong><span class="ws-row-meta">Due ' + this.money(row.total_cents - row.paid_cents) + '</span>', `Workspace.open('invoice', ${id})`);
+            this.status(this.invoiceStatus(row)) + '<strong>' + this.money(row.total_cents) + '</strong>' + (row.cancelled_at ? '' : '<span class="ws-row-meta">Due ' + this.money(row.total_cents - row.paid_cents) + '</span>'), `Workspace.open('invoice', ${id})`);
         case 'projects':
-          return this.row(this.projectRef(row), row.customer_name, this.status(row.status), `Workspace.open('project', ${id})`);
+          return this.row(this.projectRef(row), [row.customer_name, row.installer || 'Unassigned'].join(' · '), this.status(row.status), `Workspace.open('project', ${id})`);
         case 'employees':
           return this.row(row.name, [row.email, row.phone].filter(Boolean).join(' · '), this.status(row.role) + this.status(row.account_status || 'active'));
       }
@@ -222,7 +226,7 @@ const Workspace = {
 
   salesList(orders, purchase = false) {
     this.orderFilters = purchase ? [['request','Draft purchases'], ['ordered','Purchase orders'], ['received','Received']]
-      : [['draft','Quotations'], ['confirmed','Sales orders']];
+      : [['draft','Quotations'], ['confirmed','Sales orders'], ['cancelled','Cancelled']];
     if (purchase) orders = orders.map(row => ({...row, status: row.received_at ? 'received' : row.status === 'draft' ? 'request' : 'ordered'}));
     const rows = orders.map(order => this.row(this.orderRef(order), order.customer_name,
       this.status(order.status) + '<strong>' + this.money(order.total_cents) + '</strong>',
@@ -372,6 +376,7 @@ const Workspace = {
 
   quoteForm(options, order, contactId, adding = false, purchase = false) {
     const record = order?.record;
+    if (record?.invoice_cancelled_at) return this.documentDetail(purchase ? 'purchase' : 'order', order);
     const confirmedPurchase = purchase && record?.status === 'confirmed';
     if (purchase && (record?.received_at || (confirmedPurchase && !order.can_manage_purchase))) {
       return this.documentDetail('purchase', order);
@@ -576,11 +581,14 @@ const Workspace = {
     ]);
     const balance = Number(record.total_cents) - Number(record.paid_cents);
     const confirmed = section === 'order' && record.status === 'confirmed';
-    const actions = purchaseOrder
+    const cancelled = invoice ? Boolean(record.invoice_cancelled_at) : record.status === 'cancelled';
+    const frozen = cancelled || Boolean(record.invoice_cancelled_at);
+    const canCancel = !cancelled && App.currentUser?.role === 'admin' && (confirmed || (invoice && this.can('accounting')));
+    const actions = frozen ? '' : purchaseOrder
       ? (!record.received_at && (draft || data.can_manage_purchase) ? this.button('Edit purchase', `Workspace.open('purchase_edit', ${id})`, 'primary') : '')
       : draft || (confirmed && data.unlocked)
       ? this.button(draft ? 'Edit quote' : 'Edit sales order', `Workspace.open('${draft ? 'quote' : 'order_edit'}', ${id})`, 'primary') : '';
-    const lock = confirmed ? `<div class="ws-subhead ws-lock">
+    const lock = confirmed && !frozen ? `<div class="ws-subhead ws-lock">
       <span>${data.unlocked ? 'Unlocked for one save' : 'Locked · Only an admin can unlock this order'}</span>
       ${data.can_manage_lock && App.currentUser?.role === 'admin' ? `<form class="ws-form" onsubmit="Workspace.changeLock(event, ${id}, ${Number(record.revision)}, ${!data.unlocked})">
         <button type="submit" class="ws-button ${data.unlocked ? '' : 'ws-primary'}">${data.unlocked ? 'Lock sales order' : 'Unlock sales order'}</button>
@@ -599,6 +607,8 @@ const Workspace = {
         <div class="ws-subhead"><h2>${purchase ? (invoice ? 'Supplier invoice' : draft ? 'Draft purchase' : 'Purchase order') : invoice ? 'Customer invoice' : project ? (Number(record.project_number) === 1 ? 'Service project' : 'Follow-up project') : draft ? 'Quotation' : 'Sales order'}</h2>
           ${this.status(docStatus)}</div>
         ${summary}
+        ${cancelled && !project ? this.details([['Cancelled',invoice ? record.invoice_cancelled_at : record.cancelled_at],['Reason',invoice ? record.invoice_cancel_reason : record.cancel_reason]]) : ''}
+        ${record.invoice_cancelled_at && !invoice && !cancelled ? '<p class="ws-muted">Invoice cancelled. Original order lines are preserved.</p>' : ''}
         ${lock}
         ${linked.length ? '<div class="ws-linked" aria-label="Linked records">' + linked.join('') + '</div>' : ''}
       </div>
@@ -607,7 +617,7 @@ const Workspace = {
         ${this.orderItems(lines, project)}
         ${project ? '' : `<div class="ws-total"><span>Total</span><strong>${this.money(record.total_cents)}</strong></div>`}
         ${invoice ? `<div class="ws-total"><span>Amount paid</span><strong>${this.money(record.paid_cents)}</strong></div>
-          <div class="ws-total ws-balance"><span>Balance due</span><strong>${this.money(balance)}</strong></div>` : ''}
+          <div class="ws-total ws-balance"><span>Balance due</span><strong>${this.money(cancelled ? 0 : balance)}</strong></div>` : ''}
         ${draft && !purchase && lines.length ? `<form class="ws-form" onsubmit="Workspace.confirmQuote(event, ${id}, ${Number(record.revision)})">
           <div><button type="submit" class="ws-button ws-primary">Confirm sales order</button></div><p class="ws-feedback" role="alert"></p></form>` : ''}
       </div>
@@ -617,10 +627,12 @@ const Workspace = {
         <p class="ws-muted">Receiving confirms all quantities and closes the order for editing. ${tracked ? 'Only tracked goods will enter stock.' : 'No tracked goods on this order.'}</p>
         ${command('receive_purchase','Receive order',tracked ? this.destination(data.employees) : '')}</div>` : ''}
       ${purchaseOrder && record.received_at && data.can_manage_purchase ? this.button('View stock', "Workspace.open('stock')") : ''}
-      ${project && record.can_update ? this.projectForm(id, record.status) : ''}
+      ${project ? this.projectPanel(record, data.work) : ''}
+      ${canCancel ? this.cancellation(record, invoice) : ''}
       ${invoice ? this.paymentsPanel(id, data, balance) : ''}`,
-      actions + ((invoice || draft || purchaseOrder) && lines.length ? '<button type="button" class="ws-button" id="ws-pdf">Download PDF</button><button type="button" class="ws-button ws-primary" id="ws-send">Send via WhatsApp</button>' : ''),
+      actions + (!cancelled && (invoice || draft || purchaseOrder) && lines.length ? '<button type="button" class="ws-button" id="ws-pdf">Download PDF</button><button type="button" class="ws-button ws-primary" id="ws-send">Send via WhatsApp</button>' : ''),
       invoice ? 'invoices' : project ? 'projects' : purchase ? 'purchases' : 'sales');
+    if (project) this.loadPhotos();
     const send = document.getElementById('ws-send');
     if (!send) return;
     const doc = {
@@ -649,7 +661,7 @@ const Workspace = {
       `<option value="${Number(e.id)}">${App.esc(e.name)}${e.role ? ' · ' + App.esc(e.role) + ' #' + Number(e.id) : ''}</option>`).join('')}</select></label>`;
   },
 
-  stockList({rows, employees}) {
+  stockList({rows, employees, machines, installers}) {
     const groups = new Map();
     for (const row of rows) {
       if (!groups.has(row.product_id)) groups.set(row.product_id, []);
@@ -668,7 +680,7 @@ const Workspace = {
             </form></details>`;
         }).join('')}</section>`;
     }).join('');
-    this.frame('Stock', cards || '<p class="ws-empty">Receive a purchase with tracked goods to add stock.</p>',
+    this.frame('Stock', this.machinesPanel(machines, installers) + (cards || '<p class="ws-empty">Receive a purchase with tracked goods to add stock.</p>'),
       this.button('New purchase', "Workspace.open('purchase_edit')", 'primary'), 'purchases');
   },
 
@@ -687,24 +699,9 @@ const Workspace = {
   confirmQuote(event, id, revision) {
     event.preventDefault();
     this.submit(event.currentTarget, 'confirm_quote', { id, revision }, () => {
-      App.notify('Sales order confirmed.', 'success');
+      App.notify('Sales order confirmed and project created.', 'success');
       this.open('order', id);
     });
-  },
-
-  projectForm(id, selected) {
-    const statuses = { planned: 'Planned', in_progress: 'In progress', completed: 'Completed' };
-    return `<form class="ws-card ws-form" onsubmit="Workspace.updateProject(event, ${id})">
-      <label>Project status<select name="status">${Object.entries(statuses).map(([value, title]) =>
-        `<option value="${value}" ${value === selected ? 'selected' : ''}>${title}</option>`).join('')}</select></label>
-      <div><button type="submit" class="ws-button ws-primary">Update status</button></div><p class="ws-feedback" role="alert"></p>
-    </form>`;
-  },
-
-  updateProject(event, id) {
-    event.preventDefault();
-    this.submit(event.currentTarget, 'update_project', { id, status: event.currentTarget.elements.status.value },
-      () => this.open('project', id));
   },
 
   paymentsPanel(id, data, balance) {

@@ -89,7 +89,12 @@ function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
     $columns = [
         'workspace_products' => ['trackable' => 'INT NOT NULL DEFAULT 0'],
         'workspace_orders' => ['is_purchase' => 'INT NOT NULL DEFAULT 0', 'billing_snapshot' => 'TEXT NULL',
-            'received_at' => 'DATETIME NULL'],
+            'received_at' => 'DATETIME NULL', 'cancelled_at' => 'DATETIME NULL',
+            'cancelled_by' => 'INT NULL', 'cancel_reason' => 'VARCHAR(500) NULL'],
+        'workspace_invoices' => ['cancelled_at' => 'DATETIME NULL', 'cancelled_by' => 'INT NULL',
+            'cancel_reason' => 'VARCHAR(500) NULL'],
+        'workspace_order_projects' => ['installer_id' => 'INT NULL', 'machine_id' => 'INT NULL',
+            'machine_health' => 'VARCHAR(30) NULL', 'version' => 'INT NOT NULL DEFAULT 1'],
         'workspace_order_lines' => ['trackable' => 'INT NOT NULL DEFAULT 0'],
         'workspace_invoice_payments' => ['account_paid_to' => "VARCHAR(150) NOT NULL DEFAULT ''",
             'payee' => "VARCHAR(150) NOT NULL DEFAULT ''"]
@@ -107,6 +112,24 @@ function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
             }
         }
     }
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_expense_unlocks (
+        expense_id INT PRIMARY KEY, unlocked_by INT NOT NULL, unlocked_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_machines (
+        id $id, name VARCHAR(150) NOT NULL, serial_no VARCHAR(100) NOT NULL UNIQUE,
+        installer_id INT NULL, health VARCHAR(30) NOT NULL DEFAULT 'healthy', version INT NOT NULL DEFAULT 1
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_project_events (
+        id $id, project_id INT NOT NULL, actor_id INT NOT NULL, event_name VARCHAR(30) NOT NULL,
+        happened_at DATETIME NOT NULL, notes VARCHAR(500) NULL,
+        FOREIGN KEY (project_id) REFERENCES workspace_order_projects(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_project_photos (
+        id $id, project_id INT NOT NULL, actor_id INT NOT NULL, stage VARCHAR(10) NOT NULL,
+        taken_at DATETIME NOT NULL, jpeg MEDIUMTEXT NOT NULL,
+        FOREIGN KEY (project_id) REFERENCES workspace_order_projects(id)
+    )$engine");
+
     // Holder 0 represents the storeroom. All other holders are employee IDs.
     $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_stock (
         product_id INT NOT NULL,

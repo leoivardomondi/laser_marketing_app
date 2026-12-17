@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/api/config.php';
-$assetVersion = '3.37';
+$assetVersion = '3.38';
 $initUser = getBearerOrSessionUser();
 $isAuthenticated = ($initUser !== null);
 $hasInitMod = function ($modKey) use ($initUser, $isAuthenticated) {
@@ -803,6 +803,7 @@ $hasInitMod = function ($modKey) use ($initUser, $isAuthenticated) {
          VIEW 3B: INSTALLER JOBS QUEUE (Field Technical Tagging)
          ======================================================== -->
     <section id="view-jobs" class="view-section hidden">
+      <button type="button" class="btn btn-primary mb-3" onclick="Workspace.open('projects')">Open installation projects</button>
       <div class="card p-4 mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-bold text-base text-slate-900">Vehicle Tagging Work Queue</h2>
@@ -1814,8 +1815,9 @@ Waiting for database diagnostic handshake...
               <span>Refresh</span>
             </button>
             <button type="button" id="workspace-invoices-link" onclick="Workspace.open('invoices')" class="btn btn-secondary btn-sm hidden">
-              Customer Invoices
+              Invoices
             </button>
+            <button type="button" onclick="Workspace.open('expenses')" class="btn btn-secondary btn-sm">Expenses</button>
             <button type="button" id="btn-acc-export-csv" onclick="App.exportAccountingCsv()" class="hidden btn btn-secondary btn-sm">
               <svg class="w-3.5 h-3.5 stroke-slate-700 stroke-2 fill-none" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               <span>Export CSV</span>
@@ -3203,6 +3205,7 @@ Waiting for database diagnostic handshake...
   <!-- App Core JavaScript Engine with Cachebuster -->
   <script src="assets/js/app.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/workspace.js?v=<?php echo $assetVersion; ?>"></script>
+  <script src="assets/js/field-work.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/choices.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/pdf-lib.min.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/share.js?v=<?php echo $assetVersion; ?>"></script>

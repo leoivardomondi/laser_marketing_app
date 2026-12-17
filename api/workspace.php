@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/field_work.php';
 
 $user = requireAuth();
 $pdo = Database::getConnection();
@@ -118,9 +119,22 @@ try {
 
     if ($method === 'GET') {
         switch ($action) {
+            case 'project_photo':
+                workspaceRequire($sales || $jobs, 'Project access required.', 403);
+                $photo = workspaceQuery($pdo, 'SELECT f.jpeg FROM workspace_project_photos f
+                    JOIN workspace_order_projects p ON p.id = f.project_id JOIN workspace_orders o ON o.id = p.order_id
+                    WHERE f.id = ?' . ($jobs ? ' AND (p.installer_id = ? OR ? = 1 OR o.owner_id = ?)' : $scope),
+                    array_merge([$id], $jobs ? [$owner, (int)$manager, $sales ? $owner : -1] : $params))->fetchColumn();
+                workspaceRequire((bool)$photo, 'Photo unavailable.', 404);
+                header('Cache-Control: private, no-store');
+                $result['jpeg'] = $photo;
+                break;
             case 'stock':
                 workspaceRequire($finance, 'Stock management access is required.', 403);
                 $result['employees'] = workspaceEmployees($pdo);
+                $result['installers'] = fieldInstallers($pdo);
+                $result['machines'] = $pdo->query('SELECT m.*, u.name AS installer FROM workspace_machines m
+                    LEFT JOIN users u ON u.id = m.installer_id ORDER BY m.name, m.serial_no')->fetchAll();
                 $result['rows'] = $pdo->query('SELECT s.*, p.name, u.name AS employee FROM workspace_stock s
                     JOIN workspace_products p ON p.id = s.product_id LEFT JOIN users u ON u.id = s.holder_id
                     WHERE s.quantity_units > 0 ORDER BY p.name, s.product_id, s.holder_id')->fetchAll();
@@ -161,9 +175,10 @@ try {
                 break;
             case 'projects':
                 workspaceRequire($sales || $jobs, 'Project access is required.', 403);
-                $result['rows'] = workspaceQuery($pdo, 'SELECT p.*, COALESCE(i.billing_details, o.billing_snapshot) AS billing_details'
-                    . $scopedOrders . $invoiceJoin . $projectJoin . ' WHERE 1 = 1'
-                    . ($jobs ? '' : $scope) . ' ORDER BY p.id DESC', $jobs ? [] : $params)->fetchAll();
+                $result['rows'] = workspaceQuery($pdo, 'SELECT p.*, u.name AS installer, COALESCE(i.billing_details, o.billing_snapshot) AS billing_details'
+                    . $scopedOrders . $invoiceJoin . $projectJoin . ' LEFT JOIN users u ON u.id = p.installer_id WHERE 1 = 1'
+                    . ($jobs && !$manager ? ' AND (p.installer_id IS NULL OR p.installer_id = ? OR o.owner_id = ?)' : $scope)
+                    . ' ORDER BY p.id DESC', $jobs && !$manager ? [$owner, $sales ? $owner : -1] : $params)->fetchAll();
                 foreach ($result['rows'] as &$row) {
                     $row['customer_name'] = json_decode($row['billing_details'], true)['name'];
                     unset($row['billing_details']);
@@ -180,6 +195,7 @@ try {
                 $jobView = $projectView && $jobs;
                 $pdo->beginTransaction();
                 $row = workspaceQuery($pdo, 'SELECT o.*, c.name AS customer_name, i.id AS invoice_id,
+                    i.cancelled_at AS invoice_cancelled_at, i.cancel_reason AS invoice_cancel_reason,
                     i.billing_details, i.paid_cents, i.issued_at'
                     . ($projectView ? ', p.id AS project_id, p.status AS project_status, p.project_number' : '')
                     . $scopedOrders . $invoiceJoin . ($projectView ? $projectJoin : '') . ' WHERE ' . $columns[$action] . ' = ?'
@@ -195,7 +211,7 @@ try {
                     $original = (int)$row['project_number'] === 1;
                     $lines = workspaceQuery($pdo, 'SELECT l.name, l.kind, l.quantity_units FROM workspace_order_lines l
                         LEFT JOIN workspace_project_addition_lines a ON a.line_id = l.id WHERE l.order_id = ?'
-                        . ($original ? " AND a.line_id IS NULL AND l.kind = 'service'" : ' AND a.project_id = ?')
+                        . ($original ? " AND a.line_id IS NULL" : ' AND a.project_id = ?')
                         . ' ORDER BY l.id', $original ? [$row['id']] : [$row['id'], $id])->fetchAll();
                     $row = [
                         'id' => $row['project_id'],
@@ -204,7 +220,7 @@ try {
                         'status' => $row['project_status'],
                         'project_number' => $row['project_number'],
                         'customer_name' => $billing['name'],
-                        'can_update' => $jobs || $manager
+                        'confirmed_at' => $row['confirmed_at']
                     ];
                 } else {
                     $lines = workspaceQuery($pdo, 'SELECT l.*, p.project_number FROM workspace_order_lines l
@@ -216,6 +232,15 @@ try {
                     }
                 }
                 $result = ['record' => $row, 'lines' => $lines, 'can_see_order' => $canSeeOrder];
+                if ($projectView) {
+                    $result['work'] = fieldProjectDetails($pdo, $id, $owner, $jobs);
+                    $assigned = (int)$result['work']['installer_id'];
+                    workspaceRequire(!$assigned || $manager || $canSeeOrder || $assigned === $owner, 'Assigned to another installer.', 403);
+                    if (!$manager && !$canSeeOrder && $assigned !== $owner) $result['work']['photos'] = [];
+                    if ($assigned === $owner || $manager || $canSeeOrder) {
+                        $result['billing'] = ['phone' => $billing['phone'] ?? '', 'address' => $billing['address'] ?? ''];
+                    }
+                }
                 if ($action === 'purchase') {
                     if ($billing) $result['billing'] = $billing;
                     $result['can_manage_purchase'] = $finance;
@@ -245,7 +270,7 @@ try {
                 }
                 if ($action === 'invoice') {
                     $result['billing'] = $billing;
-                    $result['can_record_payment'] = $finance;
+                    $result['can_record_payment'] = $finance && !$row['invoice_cancelled_at'];
                     $result['today'] = date('Y-m-d');
                     $result['payments'] = workspaceQuery($pdo, 'SELECT amount_cents, method, reference, paid_at, account_paid_to, payee
                         FROM workspace_invoice_payments WHERE invoice_id = ? ORDER BY id', [$id])->fetchAll();
@@ -262,6 +287,15 @@ try {
         }
     } else {
         switch ($action) {
+            case 'save_machine':
+                workspaceRequire($finance, 'Stock management access required.', 403);
+                $id = fieldSaveMachine($pdo, $input);
+                break;
+            case 'cancel_invoice':
+            case 'cancel_order':
+                workspaceRequire(isAdminRole($user) && ($action === 'cancel_order' ? $sales : $finance), 'Only an admin can cancel this document.', 403);
+                fieldCancel($pdo, $id, $action === 'cancel_order', $input, $owner);
+                break;
             case 'save_contact':
                 workspaceRequire($sales || ($purchasing && !$id), 'Sales access is required.', 403);
                 $kind = $input['kind'] ?? '';
@@ -329,7 +363,8 @@ try {
                     $status = workspaceQuery($pdo, 'SELECT status FROM workspace_orders WHERE id = ?', [$id])->fetchColumn();
                     workspaceRequire($lines || $status === 'draft', 'Keep at least one purchase line.');
                     $lock = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
-                    $invoice = workspaceQuery($pdo, 'SELECT paid_cents FROM workspace_invoices WHERE order_id = ?' . $lock, [$id])->fetch();
+                    $invoice = workspaceQuery($pdo, 'SELECT paid_cents, cancelled_at FROM workspace_invoices WHERE order_id = ?' . $lock, [$id])->fetch();
+                    workspaceRequire(empty($invoice['cancelled_at']), 'This invoice has been cancelled. Its original lines are preserved.');
                     workspaceRequire(!$invoice || $total >= (int)$invoice['paid_cents'], 'The total cannot be less than payments made.');
                     workspaceQuery($pdo, 'UPDATE workspace_invoices SET total_cents = ? WHERE order_id = ?', [$total, $id]);
                 }
@@ -344,18 +379,16 @@ try {
                 $updated = workspaceQuery($pdo, "UPDATE workspace_orders SET status = 'confirmed', confirmed_at = ?,
                     revision = revision + 1 WHERE id = ? AND is_purchase = ? AND status = 'draft' AND revision = ?"
                     . ($manager ? '' : ' AND owner_id = ?'),
-                    array_merge([date('Y-m-d H:i:s'), $id, (int)$purchase, (int)($input['revision'] ?? 0)], $params));
+                    array_merge([fieldNow(), $id, (int)$purchase, (int)($input['revision'] ?? 0)], $params));
                 workspaceRequire($updated->rowCount() === 1, 'The order changed. Reopen it before confirming.', 409);
-                $counts = workspaceQuery($pdo, "SELECT COUNT(*) AS line_count,
-                    SUM(CASE WHEN kind = 'service' THEN 1 ELSE 0 END) AS service_count
-                    FROM workspace_order_lines WHERE order_id = ?", [$id])->fetch();
-                workspaceRequire((int)$counts['line_count'] > 0, 'Add an order line before confirming.');
+                $hasItems = workspaceQuery($pdo, 'SELECT 1 FROM workspace_order_lines WHERE order_id = ? LIMIT 1', [$id])->fetchColumn();
+                workspaceRequire((bool)$hasItems, 'Add an order line before confirming.');
                 $contactId = workspaceQuery($pdo, 'SELECT contact_id FROM workspace_orders WHERE id = ?', [$id])->fetchColumn();
                 $contact = workspaceContact($pdo, (int)$contactId, $owner, $manager);
                 unset($contact['owner_id']);
                 workspaceQuery($pdo, 'UPDATE workspace_orders SET billing_snapshot = ? WHERE id = ?',
                     [json_encode($contact, JSON_THROW_ON_ERROR), $id]);
-                if (!$purchase && (int)$counts['service_count'] > 0) {
+                if (!$purchase) {
                     workspaceQuery($pdo, 'INSERT INTO workspace_order_projects (order_id, project_number) VALUES (?, 1)', [$id]);
                 }
                 $pdo->commit();
@@ -446,18 +479,16 @@ try {
                     $result['project_number'] = $projectNumber;
                 }
                 $lock = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
-                $invoice = workspaceQuery($pdo, 'SELECT paid_cents FROM workspace_invoices WHERE order_id = ?' . $lock, [$id])->fetch();
+                $invoice = workspaceQuery($pdo, 'SELECT paid_cents, cancelled_at FROM workspace_invoices WHERE order_id = ?' . $lock, [$id])->fetch();
+                workspaceRequire(empty($invoice['cancelled_at']), 'This invoice has been cancelled. Its original lines are preserved.');
                 workspaceRequire(!$invoice || $total >= (int)$invoice['paid_cents'], 'The order total cannot be lower than payments received.');
                 workspaceQuery($pdo, 'UPDATE workspace_orders SET total_cents = ? WHERE id = ?', [$total, $id]);
                 workspaceQuery($pdo, 'UPDATE workspace_invoices SET total_cents = ? WHERE order_id = ?', [$total, $id]);
                 $pdo->commit();
                 break;
             case 'update_project':
-                workspaceRequire($jobs || ($manager && $sales), 'Project update access is required.', 403);
-                $status = $input['status'] ?? '';
-                workspaceRequire(in_array($status, ['planned', 'in_progress', 'completed'], true), 'Choose a project status.');
-                workspaceRequire((bool)workspaceQuery($pdo, 'SELECT id FROM workspace_order_projects WHERE id = ?', [$id])->fetch(), 'Project not found.', 404);
-                workspaceQuery($pdo, 'UPDATE workspace_order_projects SET status = ? WHERE id = ?', [$status, $id]);
+                workspaceRequire($jobs, 'Installer access required.', 403);
+                fieldProjectAction($pdo, $id, $input, $owner);
                 break;
             case 'record_payment':
                 workspaceRequire($finance, 'Accounting management access is required.', 403);
@@ -472,7 +503,7 @@ try {
                 workspaceRequire($amount > 0 && in_array($paymentMethod, ['Cash', 'M-Pesa', 'Bank', 'Other'], true), 'Enter a positive amount and a payment method.');
                 $pdo->beginTransaction();
                 $changed = workspaceQuery($pdo, 'UPDATE workspace_invoices SET paid_cents = paid_cents + ?
-                    WHERE id = ? AND total_cents - paid_cents >= ?', [$amount, $id, $amount]);
+                    WHERE id = ? AND cancelled_at IS NULL AND total_cents - paid_cents >= ?', [$amount, $id, $amount]);
                 workspaceRequire($changed->rowCount() === 1, 'Invoice unavailable or the payment exceeds its balance.', 409);
                 $duplicate = workspaceQuery($pdo, 'SELECT id FROM workspace_invoice_payments
                     WHERE invoice_id = ? AND reference = ?', [$id, $reference])->fetch();

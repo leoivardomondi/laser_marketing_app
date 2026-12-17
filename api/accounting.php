@@ -155,6 +155,55 @@ function normalizeExpenseCapitalFields(array $req, array $expType, array $authUs
 // -------------------------------------------------------------
 // 1. SUMMARY: P&L DASHBOARD, EXPENSE LEDGER & EXPENSE TYPES
 // -------------------------------------------------------------
+// One expense approval never unlocks other financial records.
+function expenseUnlocked(PDO $pdo, int $id): bool {
+    $stmt = $pdo->prepare('SELECT 1 FROM workspace_expense_unlocks WHERE expense_id = ?');
+    $stmt->execute([$id]);
+    return (bool)$stmt->fetchColumn();
+}
+
+function consumeExpenseUnlock(PDO $pdo, int $id): void {
+    $remove = $pdo->prepare('DELETE FROM workspace_expense_unlocks WHERE expense_id = ?');
+    $remove->execute([$id]);
+    if (!$remove->rowCount() && !Database::isFinancialEditingUnlocked()) {
+        $pdo->rollBack();
+        sendJsonResponse(['success' => false, 'error' => 'An admin must unlock this expense first.'], 403);
+    }
+}
+
+if ($action === 'expenses') {
+    $stmt = $pdo->prepare("SELECT e.*, u.unlocked_by FROM accounting_expenses e
+        LEFT JOIN workspace_expense_unlocks u ON u.expense_id = e.id
+        WHERE COALESCE(e.entry_kind, 'expense') = 'expense'" . ($canApprove ? '' : ' AND e.recorded_by = ?') .
+        ' ORDER BY e.expense_date DESC, e.id DESC');
+    $stmt->execute($canApprove ? [] : [(int)$authUser['id']]);
+    sendJsonResponse(['success' => true, 'rows' => $stmt->fetchAll(), 'today' => date('Y-m-d'),
+        'types' => $pdo->query("SELECT id, name, is_active FROM expense_types WHERE category_group != 'capital' ORDER BY name")->fetchAll(),
+        'staff' => $canApprove ? $pdo->query("SELECT id, name FROM users WHERE role NOT IN ('referrer','partner') ORDER BY name")->fetchAll() : [],
+        'can_approve' => $canApprove, 'admin' => $accessLevel === 'full_admin',
+        'global_unlock' => $canApprove && Database::isFinancialEditingUnlocked()]);
+}
+
+if (in_array($action, ['unlock_expense', 'lock_expense'], true)) {
+    if ($accessLevel !== 'full_admin' || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        sendJsonResponse(['success' => false, 'error' => 'Only the admin can change an expense lock.'], 403);
+    }
+    $id = (int)($requestData['id'] ?? 0);
+    $pdo->beginTransaction();
+    $pdo->prepare('DELETE FROM workspace_expense_unlocks WHERE expense_id = ?')->execute([$id]);
+    if ($action === 'unlock_expense') {
+        $stmt = $pdo->prepare("INSERT INTO workspace_expense_unlocks (expense_id, unlocked_by)
+            SELECT id, ? FROM accounting_expenses WHERE id = ? AND entry_kind = 'expense' AND status != 'cancelled'");
+        $stmt->execute([$authUser['id'], $id]);
+        if (!$stmt->rowCount()) {
+            $pdo->rollBack();
+            sendJsonResponse(['success' => false, 'error' => 'Expense unavailable.'], 409);
+        }
+    }
+    $pdo->commit();
+    sendJsonResponse(['success' => true]);
+}
+
 if ($action === 'summary') {
     $period = $_GET['period'] ?? 'this_month';
     $fromParam = $_GET['from'] ?? null;
@@ -252,13 +301,13 @@ if ($action === 'summary') {
         $rev = $revStmt->fetch();
 
         $invoiceStmt = $pdo->prepare('SELECT COUNT(*) AS invoice_count, COALESCE(SUM(total_cents), 0) AS billed_cents,
-            COALESCE(SUM(total_cents - paid_cents), 0) AS due_cents FROM workspace_invoices WHERE order_id IN (SELECT id FROM workspace_orders WHERE is_purchase = 0) AND DATE(issued_at) BETWEEN ? AND ?');
+            COALESCE(SUM(total_cents - paid_cents), 0) AS due_cents FROM workspace_invoices WHERE cancelled_at IS NULL AND order_id IN (SELECT id FROM workspace_orders WHERE is_purchase = 0) AND DATE(issued_at) BETWEEN ? AND ?');
         $invoiceStmt->execute([$dateFrom, $dateTo]);
         $invoiced = $invoiceStmt->fetch();
 
         $invoicePayments = $pdo->prepare('SELECT COALESCE(SUM(amount_cents), 0)
             FROM workspace_invoice_payments WHERE invoice_id IN (
-                SELECT i.id FROM workspace_invoices i JOIN workspace_orders o ON o.id = i.order_id WHERE o.is_purchase = 0
+                SELECT i.id FROM workspace_invoices i JOIN workspace_orders o ON o.id = i.order_id WHERE o.is_purchase = 0 AND i.cancelled_at IS NULL
             ) AND DATE(paid_at) BETWEEN ? AND ?');
         $invoicePayments->execute([$dateFrom, $dateTo]);
         $grossBilled = (float)($rev['gross_billed_revenue'] ?? 0) + (float)$invoiced['billed_cents'] / 100;
@@ -555,6 +604,7 @@ if ($action === 'create_expense') {
         'success' => true,
         'message' => $msg,
         'expense_ref' => $expenseRef,
+        'id' => (int)$pdo->lastInsertId(),
         'status' => $status
     ]);
 }
@@ -577,9 +627,12 @@ if ($action === 'update_expense_status') {
     $upd = $pdo->prepare("
         UPDATE accounting_expenses
         SET status = ?, approved_by = ?, approved_by_name = ?, approved_at = CURRENT_TIMESTAMP
-        WHERE id = ?
+        WHERE id = ? AND status = 'pending'
     ");
     $upd->execute([$newStatus, (int)$authUser['id'], $authUser['name'], $id]);
+    if (!$upd->rowCount()) {
+        sendJsonResponse(['success' => false, 'error' => 'Only pending expenses can be reviewed.'], 409);
+    }
 
     sendJsonResponse([
         'success' => true,
@@ -594,7 +647,7 @@ if ($action === 'update_expense') {
     if (!$canApprove) {
         sendJsonResponse(['success' => false, 'error' => 'Access Denied: Only Manager or App Admin can edit expense records.'], 403);
     }
-    if (!Database::isFinancialEditingUnlocked()) {
+    if (!Database::isFinancialEditingUnlocked() && !expenseUnlocked($pdo, (int)($requestData['id'] ?? 0))) {
         sendJsonResponse([
             'success' => false,
             'financial_locked' => true,
@@ -652,6 +705,15 @@ if ($action === 'update_expense') {
         'description' => $description
     ];
 
+    $pdo->beginTransaction();
+    consumeExpenseUnlock($pdo, $id);
+    $active = $pdo->prepare("SELECT id FROM accounting_expenses WHERE id = ? AND status != 'cancelled'" .
+        ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : ''));
+    $active->execute([$id]);
+    if (!$active->fetchColumn()) {
+        $pdo->rollBack();
+        sendJsonResponse(['success' => false, 'error' => 'Cancelled expenses cannot be edited.'], 409);
+    }
     $diffs = Database::logChange('expense', $id, $existing['expense_ref'], 'edit_expense', $authUser, $existing, $newVals, $reason);
 
     $pdo->prepare("
@@ -666,6 +728,7 @@ if ($action === 'update_expense') {
         $capFields['paid_by_staff_id'], $capFields['paid_by_staff_name'], $capFields['reimbursement_status'],
         $amount, $expenseDate, $paymentMethod, $referenceNo, $vendorPayee, $description, $id
     ]);
+    $pdo->commit();
 
     sendJsonResponse([
         'success' => true,
@@ -700,7 +763,7 @@ if ($action === 'cancel_expense' || $action === 'restore_expense') {
         if (!$canApprove) {
             sendJsonResponse(['success' => false, 'error' => 'Only Manager or App Admin can cancel an approved expense.'], 403);
         }
-        if (!Database::isFinancialEditingUnlocked()) {
+        if (!Database::isFinancialEditingUnlocked() && !expenseUnlocked($pdo, (int)($requestData['id'] ?? 0))) {
             sendJsonResponse([
                 'success' => false,
                 'financial_locked' => true,
@@ -711,7 +774,19 @@ if ($action === 'cancel_expense' || $action === 'restore_expense') {
         sendJsonResponse(['success' => false, 'error' => 'Access Denied: You can only cancel or restore your own expense entries.'], 403);
     }
 
-    $pdo->prepare("UPDATE accounting_expenses SET status = ? WHERE id = ?")->execute([$newStatus, $id]);
+    if ($isCancel === ($row['status'] === 'cancelled')) {
+        sendJsonResponse(['success' => false, 'error' => 'Expense status changed. Reload it.'], 409);
+    }
+    $pdo->beginTransaction();
+    if ($isCancel && $row['status'] === 'approved') consumeExpenseUnlock($pdo, $id);
+    else $pdo->prepare('DELETE FROM workspace_expense_unlocks WHERE expense_id = ?')->execute([$id]);
+    $change = $pdo->prepare("UPDATE accounting_expenses SET status = ? WHERE id = ? AND status = ?");
+    $change->execute([$newStatus, $id, $row['status']]);
+    if (!$change->rowCount()) {
+        $pdo->rollBack();
+        sendJsonResponse(['success' => false, 'error' => 'Reload this expense before continuing.'], 409);
+    }
+    $pdo->commit();
 
     Database::logChange(
         'expense',

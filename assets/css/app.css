@@ -725,6 +725,19 @@ body {
 .ws-transfer summary { cursor: pointer; color: var(--ws-primary); font-weight: 650; }
 .ws-transfer[open] summary { margin-bottom: .75rem; }
 .ws-status[data-status="received"] { color: #14665e; background: #dbf3e7; }
+.ws-status:is([data-status="approved"],[data-status="healthy"],[data-status="finished"]) { color: #14665e; background: #dbf3e7; }
+.ws-status:is([data-status="pending"],[data-status="paused"],[data-status="backorder"],[data-status="service_due"]) { background: #fff1d6; color: #805317; }
+.ws-status:is([data-status="cancelled"],[data-status="faulty"],[data-status="rejected"]) { background: #ffe5e5; color: #922635; }
+.ws-danger summary, .ws-danger .ws-button { cursor: pointer; color: #942334; font-weight: 700; }
+.ws-danger[open] summary { margin-bottom: .75rem; }
+.ws-danger:not([open]) > form { display: none; }
+.ws-pictures img { width: 100%; border-radius: .65rem; }
+.ws-pictures figure { margin: .65rem 0; }
+.ws-pictures figcaption { color: var(--ws-muted); font-size: .82rem; }
+.workspace .ws-camera { display: inline-flex; position: relative; overflow: hidden; cursor: pointer; margin-top: .5rem; }
+.workspace .ws-camera input { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
+.workspace .ws-camera:focus-within { outline: 2px solid var(--ws-primary); }
+#ws-expense-total { display: flex; justify-content: space-between; margin-top: .7rem; padding: 1rem; }
 .ws-list { overflow: hidden; }
 .ws-row {
   width: 100%;
