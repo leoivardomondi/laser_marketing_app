@@ -709,6 +709,16 @@ body {
 .ws-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; padding: clamp(.85rem, 3vw, 1.35rem); margin-bottom: .85rem; }
 .ws-empty { padding: 1.15rem; color: var(--ws-muted); }
 .ws-list-tools { margin-bottom: .65rem; max-width: 23rem; }
+.ws-sales-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; justify-content: space-between; margin-bottom: .8rem; }
+.workspace .ws-sales-tools input { flex: 1 1 15rem; max-width: 25rem; }
+.ws-sales-tools .ws-actions { gap: .35rem; }
+.ws-sales-tools .ws-button { padding-inline: .65rem; }
+.ws-sales-tools [aria-pressed=true] { color: white; background: var(--ws-primary); border-color: var(--ws-primary); }
+.ws-sales-totals.ws-card { margin-top: .65rem; gap: .15rem; padding-block: .65rem; }
+.ws-sales-totals .ws-total { justify-content: space-between; }
+.ws-sales-totals .ws-total:first-child { color: var(--ws-primary); font-weight: 700; }
+.ws-lock { border-top: 1px solid var(--ws-border); padding-top: .75rem; color: var(--ws-muted); font-size: .9rem; }
+.ws-line .ws-item-name { display: grid; gap: .35rem; justify-items: start; }
 .ws-list { overflow: hidden; }
 .ws-row {
   width: 100%;

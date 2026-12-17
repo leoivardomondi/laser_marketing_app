@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/api/config.php';
-$assetVersion = '3.35';
+$assetVersion = '3.36';
 $initUser = getBearerOrSessionUser();
 $isAuthenticated = ($initUser !== null);
 $hasInitMod = function ($modKey) use ($initUser, $isAuthenticated) {

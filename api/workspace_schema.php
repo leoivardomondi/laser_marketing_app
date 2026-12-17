@@ -31,6 +31,13 @@ function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
         confirmed_at DATETIME NULL,
         FOREIGN KEY (contact_id) REFERENCES workspace_contacts(id)
     )$engine");
+    // Absence of a grant locks both legacy and newly confirmed orders.
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_order_unlocks (
+        order_id INT PRIMARY KEY,
+        unlocked_by INT NOT NULL,
+        unlocked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (order_id) REFERENCES workspace_orders(id)
+    )$engine");
     $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_order_lines (
         id $id,
         order_id INT NOT NULL,

@@ -46,15 +46,19 @@ function workspaceContact(PDO $pdo, int $id, int $owner, bool $manager): array {
     return $row;
 }
 
+function workspaceLineAmounts(array $line): array {
+    $quantity = workspaceUnits($line['quantity'] ?? '', 3, 'quantity');
+    workspaceRequire($quantity > 0 && $quantity <= 999999999, 'Quantity must be between 0.001 and 999999.999.');
+    $price = workspaceUnits($line['price'] ?? '', 2, 'unit price');
+    return [$quantity, $price, intdiv($quantity * $price + 500, 1000)];
+}
+
 function workspaceInsertOrderLines(PDO $pdo, int $orderId, array $lines, int $total, ?int $projectId = null): int {
     foreach ($lines as $line) {
         workspaceRequire(is_array($line), 'Invalid order line.');
         $product = workspaceQuery($pdo, 'SELECT * FROM workspace_products WHERE id = ?', [(int)($line['product_id'] ?? 0)])->fetch();
         workspaceRequire((bool)$product, 'Choose a product for each order line.');
-        $quantity = workspaceUnits($line['quantity'] ?? '', 3, 'quantity');
-        workspaceRequire($quantity > 0 && $quantity <= 999999999, 'Quantity must be between 0.001 and 999999.999.');
-        $price = workspaceUnits($line['price'] ?? '', 2, 'unit price');
-        $subtotal = intdiv($quantity * $price + 500, 1000);
+        [$quantity, $price, $subtotal] = workspaceLineAmounts($line);
         $total += $subtotal;
         workspaceRequire($total <= 999999999999, 'The order total exceeds the supported amount.');
         workspaceQuery($pdo, 'INSERT INTO workspace_order_lines
@@ -172,6 +176,11 @@ try {
                     }
                 }
                 $result = ['record' => $row, 'lines' => $lines, 'can_see_order' => $canSeeOrder];
+                if ($action === 'order' && $row['status'] === 'confirmed') {
+                    $result['unlocked'] = (bool)workspaceQuery($pdo,
+                        'SELECT 1 FROM workspace_order_unlocks WHERE order_id = ?', [$id])->fetchColumn();
+                    $result['can_manage_lock'] = isAdminRole($user);
+                }
                 if (!$projectView) {
                     $result['business'] = [
                         'name' => Database::getSetting('biz_name', APP_NAME),
@@ -287,29 +296,61 @@ try {
                 }
                 $pdo->commit();
                 break;
+            case 'unlock_order':
+            case 'lock_order':
+                workspaceRequire($sales && isAdminRole($user), 'Only an administrator can change the sales order lock.', 403);
+                $pdo->beginTransaction();
+                $updated = workspaceQuery($pdo, "UPDATE workspace_orders SET revision = revision + 1
+                    WHERE id = ? AND status = 'confirmed' AND revision = ?", [$id, (int)($input['revision'] ?? 0)]);
+                workspaceRequire($updated->rowCount() === 1, 'Reopen the sales order before changing its lock.', 409);
+                workspaceQuery($pdo, 'DELETE FROM workspace_order_unlocks WHERE order_id = ?', [$id]);
+                if ($action === 'unlock_order') {
+                    workspaceQuery($pdo, 'INSERT INTO workspace_order_unlocks (order_id, unlocked_by) VALUES (?, ?)', [$id, $owner]);
+                }
+                $pdo->commit();
+                break;
             case 'add_order_lines':
                 workspaceRequire($sales, 'Sales access is required.', 403);
                 $lines = $input['lines'] ?? [];
-                workspaceRequire(is_array($lines) && count($lines) >= 1 && count($lines) <= 100,
-                    'Add between 1 and 100 lines to the order.');
+                $edits = $input['edits'] ?? [];
+                workspaceRequire(is_array($lines) && is_array($edits) && ($lines || $edits) && count($lines) <= 100,
+                    'Edit an item or add up to 100 lines.');
                 $pdo->beginTransaction();
                 $updated = workspaceQuery($pdo, "UPDATE workspace_orders SET revision = revision + 1
                     WHERE id = ? AND status = 'confirmed' AND revision = ?" . ($manager ? '' : ' AND owner_id = ?'),
                     array_merge([$id, (int)($input['revision'] ?? 0)], $params));
                 workspaceRequire($updated->rowCount() === 1, 'This sales order changed or is unavailable. Reopen it before saving.', 409);
-                $currentTotal = (int)workspaceQuery($pdo, 'SELECT total_cents FROM workspace_orders WHERE id = ?', [$id])->fetchColumn();
-                $projectNumber = 1 + (int)workspaceQuery($pdo, 'SELECT COALESCE(MAX(project_number), 1)
-                    FROM workspace_order_projects WHERE order_id = ?', [$id])->fetchColumn();
-                workspaceQuery($pdo, 'INSERT INTO workspace_order_projects (order_id, project_number) VALUES (?, ?)', [$id, $projectNumber]);
-                $projectId = (int)$pdo->lastInsertId();
-                $total = workspaceInsertOrderLines($pdo, $id, $lines, $currentTotal, $projectId);
-                workspaceRequire((bool)workspaceQuery($pdo, 'SELECT id FROM workspace_invoices WHERE order_id = ?', [$id])->fetchColumn(),
-                    'The sales order has no linked invoice.', 409);
+                // Consume one approval in the same transaction as the edits. Failed saves retain it.
+                $grant = workspaceQuery($pdo, 'DELETE FROM workspace_order_unlocks WHERE order_id = ?', [$id]);
+                workspaceRequire($grant->rowCount() === 1, 'An administrator must unlock this sales order first.', 403);
+                foreach ($edits as $edit) {
+                    workspaceRequire(is_array($edit), 'Invalid order line.');
+                    $lineId = (int)($edit['line_id'] ?? 0);
+                    workspaceRequire((bool)workspaceQuery($pdo, 'SELECT id FROM workspace_order_lines WHERE order_id = ? AND id = ?',
+                        [$id, $lineId])->fetchColumn(), 'Item does not belong to this order.');
+                    [$quantity, $price, $subtotal] = workspaceLineAmounts($edit);
+                    workspaceRequire($subtotal <= 999999999999, 'The item exceeds the supported amount.');
+                    workspaceQuery($pdo, 'UPDATE workspace_order_lines SET quantity_units = ?, price_cents = ?, subtotal_cents = ?
+                        WHERE order_id = ? AND id = ?', [$quantity, $price, $subtotal, $id, $lineId]);
+                }
+                $total = (int)workspaceQuery($pdo, 'SELECT SUM(subtotal_cents) FROM workspace_order_lines WHERE order_id = ?', [$id])->fetchColumn();
+                workspaceRequire($total <= 999999999999, 'The order total exceeds the supported amount.');
+                if ($lines) {
+                    $projectNumber = 1 + (int)workspaceQuery($pdo, 'SELECT COALESCE(MAX(project_number), 1)
+                        FROM workspace_order_projects WHERE order_id = ?', [$id])->fetchColumn();
+                    workspaceQuery($pdo, 'INSERT INTO workspace_order_projects (order_id, project_number) VALUES (?, ?)', [$id, $projectNumber]);
+                    $projectId = (int)$pdo->lastInsertId();
+                    $total = workspaceInsertOrderLines($pdo, $id, $lines, $total, $projectId);
+                    $result['project_id'] = $projectId;
+                    $result['project_number'] = $projectNumber;
+                }
+                $lock = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : '';
+                $invoice = workspaceQuery($pdo, 'SELECT paid_cents FROM workspace_invoices WHERE order_id = ?' . $lock, [$id])->fetch();
+                workspaceRequire((bool)$invoice, 'The sales order has no linked invoice.', 409);
+                workspaceRequire($total >= (int)$invoice['paid_cents'], 'The order total cannot be lower than payments received.');
                 workspaceQuery($pdo, 'UPDATE workspace_orders SET total_cents = ? WHERE id = ?', [$total, $id]);
                 workspaceQuery($pdo, 'UPDATE workspace_invoices SET total_cents = ? WHERE order_id = ?', [$total, $id]);
                 $pdo->commit();
-                $result['project_id'] = $projectId;
-                $result['project_number'] = $projectNumber;
                 break;
             case 'update_project':
                 workspaceRequire($jobs || ($manager && $sales), 'Project update access is required.', 403);

@@ -1,5 +1,5 @@
 // Service Worker for LaserTag Pro PWA / Android APK
-const CACHE_NAME = 'lasertag-pro-v3.35';
+const CACHE_NAME = 'lasertag-pro-v3.36';
 const ASSETS_TO_CACHE = [
   './',
   './index.php',

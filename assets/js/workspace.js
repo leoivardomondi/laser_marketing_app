@@ -184,15 +184,16 @@ const Workspace = {
       employees: App.hasModuleAccess('app_admin') ? this.button('Manage users', "App.switchView('admin'); App.switchAdminSubTab('users')") : ''
     };
     const empty = { contacts: 'Create a contact to start a quote.', sales: 'Create your first quotation.', invoices: 'Confirmed sales orders appear here as invoices.', projects: 'Confirmed sales orders with services appear here as projects.', employees: 'No employees found.' };
+    if (section === 'sales') {
+      this.frame(this.titles.sales, this.salesList(rows), createActions.sales);
+      return;
+    }
     const list = rows.map(row => {
       const id = Number(row.id);
       switch (section) {
         case 'contacts':
           return this.row(row.name, [row.contact_person, row.email, row.phone].filter(Boolean).join(' · '),
             this.status(row.kind), `Workspace.open('contact', ${id})`);
-        case 'sales':
-          return this.row(this.orderRef(row), row.customer_name, this.status(row.status) + '<strong>' + this.money(row.total_cents) + '</strong>',
-            `Workspace.open('order', ${id})`);
         case 'invoices':
           return this.row(this.ref('INV', id), row.customer_name + ' · ' + row.issued_at.slice(0, 10),
             this.status(this.invoiceStatus(row)) + '<strong>' + this.money(row.total_cents) + '</strong>', `Workspace.open('invoice', ${id})`);
@@ -206,6 +207,48 @@ const Workspace = {
       <div class="ws-list-tools"><input type="search" enterkeyhint="search" aria-label="Search ${this.titles[section].toLowerCase()}" placeholder="Search ${this.titles[section].toLowerCase()}" oninput="Workspace.filter(this.value)"></div>
       <div class="ws-list">${list}</div><p id="ws-no-matches" class="ws-empty hidden" role="status">No matching records.</p>`
       : `<p class="ws-empty">${empty[section]}</p>`, createActions[section]);
+  },
+
+  salesList(orders) {
+    const rows = orders.map(order => this.row(this.orderRef(order), order.customer_name,
+      this.status(order.status) + '<strong>' + this.money(order.total_cents) + '</strong>',
+      `Workspace.open('order', ${Number(order.id)})`)).join('');
+    this.salesRows = orders;
+    return `<section class="ws-sales-list">
+      <div class="ws-sales-tools">
+        <input type="search" aria-label="Search quotations and orders" placeholder="Search by reference or customer" oninput="Workspace.filterSales()">
+        <div class="ws-actions" role="group" aria-label="Filter by status">
+          ${[['all','All'],['draft','Draft quotes'],['confirmed','Sales orders']].map(([key,label]) =>
+            `<button type="button" class="ws-button" data-filter="${key}" aria-pressed="${key === 'all'}" onclick="Workspace.filterSales(this)">${label}</button>`).join('')}
+        </div>
+      </div>
+      <div class="ws-list">${rows}</div>
+      <p class="ws-empty" ${rows ? 'hidden' : ''}>${rows ? 'No matching records.' : 'No quotations or sales orders yet.'}</p>
+      <div class="ws-card ws-sales-totals" aria-live="polite">${this.salesTotals(orders)}</div>
+    </section>`;
+  },
+
+  salesTotals(orders) {
+    return [['draft', 'Quotations'], ['confirmed', 'Sales orders']].map(([status, label]) => {
+      const matches = orders.filter(order => order.status === status);
+      const total = matches.reduce((sum, order) => sum + Number(order.total_cents), 0);
+      return `<div class="ws-total"><span>${label} (${matches.length})</span><strong>${this.money(total)}</strong></div>`;
+    }).join('');
+  },
+
+  filterSales(button) {
+    const list = this.panel.querySelector('.ws-sales-list');
+    if (button) list.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+    const status = list.querySelector('[aria-pressed=true]').dataset.filter;
+    const term = list.querySelector('input').value.trim().toLowerCase();
+    const visible = [];
+    list.querySelectorAll('.ws-row').forEach((row, index) => {
+      const order = this.salesRows[index];
+      row.hidden = (status !== 'all' && order.status !== status) || !row.textContent.toLowerCase().includes(term);
+      if (!row.hidden) visible.push(order);
+    });
+    list.querySelector('.ws-empty').hidden = visible.length > 0;
+    list.querySelector('.ws-sales-totals').innerHTML = this.salesTotals(visible);
   },
 
   filter(value) {
@@ -307,16 +350,14 @@ const Workspace = {
         ['Contact person', record.contact_person], ['Email', record.email], ['Phone', record.phone], ['Address', record.address]
       ])}</div>
       <h2 class="ws-group-title">Quotes &amp; sales orders</h2>
-      ${orders.length ? '<div class="ws-list">' + orders.map(order => this.row(this.orderRef(order), '',
-        this.status(order.status) + '<strong>' + this.money(order.total_cents) + '</strong>',
-        `Workspace.open('order', ${Number(order.id)})`)).join('') + '</div>' : '<p class="ws-empty">No sales documents for this contact.</p>'}`,
+      ${this.salesList(orders)}`,
       this.button('Edit contact', `Workspace.open('contact_edit', ${id})`) +
       this.button('New quote', `Workspace.open('quote', 0, ${id})`, 'primary'), 'contacts');
   },
 
   quoteForm(options, order, contactId, adding = false) {
     const record = order?.record;
-    if (record && record.status !== (adding ? 'confirmed' : 'draft')) {
+    if (record && (record.status !== (adding ? 'confirmed' : 'draft') || (adding && !order.unlocked))) {
       this.documentDetail('order', order);
       return;
     }
@@ -326,20 +367,19 @@ const Workspace = {
       `<option value="${Number(contact.id)}" ${Number(contact.id) === selected ? 'selected' : ''}>${App.esc(this.contactLabel(contact))}</option>`).join('');
     const existing = adding ? `<div class="ws-card"><h2>Current order lines</h2>
       ${this.details([['Customer', record.customer_name]])}
-      ${this.orderItems(order.lines, false, true)}</div>` : '';
+      <p class="ws-muted">Saving updates the invoice and locks this order again. New items create a follow-up project.</p></div>` : '';
     this.frame(record ? 'Edit ' + this.orderRef(record) : 'New quotation', `
       ${existing}
       <form id="ws-quote-form" class="ws-card ws-form" data-adding="${adding}" onsubmit="Workspace.saveQuote(event, ${Number(record?.id || 0)}, ${Number(record?.revision || 0)})">
         ${adding ? '' : `<label>Customer<select name="contact_id" data-create="contact" required><option value="">Type a name, phone or email…</option>${contacts}</select></label>`}
-        <div class="ws-subhead"><h2>${adding ? 'Additional items' : 'Order lines'}</h2><div class="ws-actions">
+        <div class="ws-subhead"><h2>Order lines</h2><div class="ws-actions">
           ${this.button('Add line', 'Workspace.addLine()')}
           ${this.button('New product', "Workspace.createChoice()")}
         </div></div>
-        ${adding ? '<p class="ws-muted">Saving creates a follow-up project for these items and updates the linked invoice total.</p>' : ''}
         <p id="ws-no-lines" class="ws-muted">${adding ? 'Use Add more on an existing item or add a new line.' : 'Add a product or service when you’re ready to price the quote.'}</p>
         <div id="ws-quote-lines"></div>
-        <div class="ws-total"><span>${adding ? 'Additions total' : 'Quote total'}</span><strong id="ws-quote-total"></strong></div>
-        <div class="ws-actions ws-submit"><button type="submit" class="ws-button ws-primary" ${adding ? 'disabled' : ''}>${adding ? 'Save additions' : 'Save draft'}</button>
+        <div class="ws-total"><span>${adding ? 'Order total' : 'Quote total'}</span><strong id="ws-quote-total"></strong></div>
+        <div class="ws-actions ws-submit"><button type="submit" class="ws-button ws-primary">${adding ? 'Save and lock' : 'Save draft'}</button>
         ${adding ? '' : '<button type="submit" data-share class="ws-button">Save &amp; send via WhatsApp</button>'}
         ${this.button('Cancel', record ? `Workspace.open('order', ${Number(record.id)})` : "Workspace.open('sales')")}</div>
         <p class="ws-feedback" role="alert"></p>
@@ -355,7 +395,7 @@ const Workspace = {
           <p class="ws-feedback" role="alert"></p>
         </form>
       </dialog>`, '', 'sales');
-    if (!adding) (order?.lines || []).forEach(line => this.addLine(line));
+    (order?.lines || []).forEach(line => this.addLine(line, true));
     this.updateQuoteTotal();
   },
 
@@ -364,22 +404,25 @@ const Workspace = {
       `<option value="${Number(product.id)}" ${Number(product.id) === Number(selected) ? 'selected' : ''}>${App.esc(product.name)} · ${product.kind === 'service' ? 'Service' : 'Goods'}</option>`).join('');
   },
 
-  addLine(line = {}) {
+  addLine(line = {}, loading = false) {
     const lines = document.getElementById('ws-quote-lines');
     const adding = lines.closest('form').dataset.adding === 'true';
-    if (lines.children.length >= 100) {
+    const existing = adding && line.id;
+    if (!loading && lines.querySelectorAll('select[name=product_id]').length >= 100) {
       App.notify('You can add up to 100 lines at a time.', 'warning');
       return;
     }
     const price = line.price_cents != null ? (Number(line.price_cents) / 100).toFixed(2) : '';
     lines.insertAdjacentHTML('beforeend', `<div class="ws-line" oninput="Workspace.updateQuoteTotal()">
-      <label>Product or service<select name="product_id" data-create="product" onchange="Workspace.chooseProduct(this)" required>${this.productOptions(line.product_id)}</select></label>
-      <label>${adding ? 'Quantity to add' : 'Quantity'}<input type="number" inputmode="decimal" name="quantity" min="0.001" max="999999.999" step="0.001" required value="${Number(line.quantity_units ?? 1000) / 1000}"></label>
+      ${existing ? `<div class="ws-item-name"><input type="hidden" name="line_id" value="${Number(line.id)}"><strong>${App.esc(line.name)}</strong>
+        ${this.button('Add more', `Workspace.addLine({product_id:${Number(line.product_id)},price_cents:${Number(line.price_cents)}})`)}</div>`
+        : '<label>Product or service<select name="product_id" data-create="product" onchange="Workspace.chooseProduct(this)" required>' + this.productOptions(line.product_id) + '</select></label>'}
+      <label>${adding && !existing ? 'Quantity to add' : 'Quantity'}<input type="number" inputmode="decimal" name="quantity" min="0.001" max="999999.999" step="0.001" required value="${Number(line.quantity_units ?? 1000) / 1000}"></label>
       <label>Unit price (KES)<input type="number" inputmode="decimal" name="price" min="0" max="9999999.99" step="0.01" required value="${price}"></label>
       <div class="ws-line-total"><span>Subtotal</span><output></output></div>
-      <button type="button" class="ws-remove" aria-label="Remove order line" title="Remove order line" onclick="this.closest('.ws-line').remove(); Workspace.updateQuoteTotal()">×</button>
+      ${existing ? '' : `<button type="button" class="ws-remove" aria-label="Remove order line" title="Remove order line" onclick="this.closest('.ws-line').remove(); Workspace.updateQuoteTotal()">×</button>`}
     </div>`);
-    this.updateQuoteTotal();
+    if (!loading) this.updateQuoteTotal();
   },
 
   chooseProduct(select) {
@@ -434,8 +477,8 @@ const Workspace = {
     const lines = Array.from(form.querySelectorAll('.ws-line'), line =>
       Object.fromEntries(Array.from(line.querySelectorAll('select, input[name]'), input => [input.name, input.value])));
     if (form.dataset.adding === 'true') {
-      this.submit(form, 'add_order_lines', { id, revision, lines }, result => {
-        App.notify(`Project ${result.project_number} created.`, 'success');
+      this.submit(form, 'add_order_lines', { id, revision, lines: lines.filter(line => !line.line_id), edits: lines.filter(line => line.line_id) }, result => {
+        App.notify(result.project_number ? `Project ${result.project_number} created. Order locked.` : 'Order updated and locked.', 'success');
         this.open('order', result.id);
       });
       return;
@@ -449,7 +492,7 @@ const Workspace = {
     return `Project ${Number(project.project_number)} · ${this.ref('PRJ', project.id)}`;
   },
 
-  orderItems(lines, project, canAdd = false) {
+  orderItems(lines, project) {
     if (!lines.length) return '<p class="ws-empty">No order lines have been added.</p>';
     return `<ul class="ws-items" role="list">
       ${lines.map(line => `<li class="ws-item">
@@ -460,7 +503,6 @@ const Workspace = {
           ['Quantity', Number(line.quantity_units) / 1000],
           ...(!project ? [['Unit price', this.money(line.price_cents)], ['Subtotal', this.money(line.subtotal_cents)]] : [])
         ])}
-        ${canAdd ? this.button('Add more', `Workspace.addLine({ product_id: ${Number(line.product_id)}, price_cents: ${Number(line.price_cents)} }); document.querySelector('.ws-line:last-child [name=quantity]')?.focus()`) : ''}
       </li>`).join('')}
       </ul>`;
   },
@@ -493,13 +535,21 @@ const Workspace = {
       ['Issued', invoice ? record.issued_at?.slice(0, 10) : '']
     ]);
     const balance = Number(record.total_cents) - Number(record.paid_cents);
-    const actions = section === 'order'
+    const confirmed = section === 'order' && record.status === 'confirmed';
+    const actions = draft || (confirmed && data.unlocked)
       ? this.button(draft ? 'Edit quote' : 'Edit sales order', `Workspace.open('${draft ? 'quote' : 'order_edit'}', ${id})`, 'primary') : '';
+    const lock = confirmed ? `<div class="ws-subhead ws-lock">
+      <span>${data.unlocked ? 'Unlocked for one save' : 'Locked · Only an admin can unlock this order'}</span>
+      ${data.can_manage_lock && App.currentUser?.role === 'admin' ? `<form class="ws-form" onsubmit="Workspace.changeLock(event, ${id}, ${Number(record.revision)}, ${!data.unlocked})">
+        <button type="submit" class="ws-button ${data.unlocked ? '' : 'ws-primary'}">${data.unlocked ? 'Lock sales order' : 'Unlock sales order'}</button>
+        <p class="ws-feedback" role="alert"></p></form>` : ''}
+    </div>` : '';
     this.frame(title, `
       <div class="ws-card">
         <div class="ws-subhead"><h2>${invoice ? 'Customer invoice' : project ? (Number(record.project_number) === 1 ? 'Service project' : 'Follow-up project') : draft ? 'Quotation' : 'Sales order'}</h2>
           ${this.status(invoice ? this.invoiceStatus(record) : record.status)}</div>
         ${summary}
+        ${lock}
         ${linked.length ? '<div class="ws-linked" aria-label="Linked records">' + linked.join('') + '</div>' : ''}
       </div>
       <div class="ws-card">
@@ -520,6 +570,12 @@ const Workspace = {
       phone: customer.phone, address: customer.address, date: invoice ? record.issued_at : record.created_at,
       lines, total: record.total_cents, paid: invoice ? record.paid_cents : null
     });
+  },
+
+  changeLock(event, id, revision, unlock) {
+    event.preventDefault();
+    this.submit(event.currentTarget, unlock ? 'unlock_order' : 'lock_order', { id, revision },
+      () => this.open('order', id));
   },
 
   confirmQuote(event, id, revision) {
