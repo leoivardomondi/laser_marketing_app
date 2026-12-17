@@ -765,7 +765,9 @@ class Database {
             "ALTER TABLE accounting_expenses ADD COLUMN paid_by_staff_name VARCHAR(150) DEFAULT NULL;",
             "ALTER TABLE accounting_expenses ADD COLUMN reimbursement_status VARCHAR(30) DEFAULT 'not_applicable';",
             "ALTER TABLE accounting_expenses ADD COLUMN reimbursed_at DATETIME DEFAULT NULL;",
-            "ALTER TABLE accounting_expenses ADD COLUMN reimbursed_by_name VARCHAR(150) DEFAULT NULL;"
+            "ALTER TABLE accounting_expenses ADD COLUMN reimbursed_by_name VARCHAR(150) DEFAULT NULL;",
+            "ALTER TABLE accounting_expenses ADD COLUMN mpesa_message TEXT NULL;",
+            "ALTER TABLE accounting_expenses ADD COLUMN transaction_cost REAL DEFAULT 0;"
         ];
         foreach ($expenseMigrations as $sqlMig) {
             try { $pdo->exec($sqlMig); } catch (\Exception $e) {}

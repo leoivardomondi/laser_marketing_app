@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/api/config.php';
-$assetVersion = '3.39';
+$assetVersion = '3.43';
 $initUser = getBearerOrSessionUser();
 $isAuthenticated = ($initUser !== null);
 $hasInitMod = function ($modKey) use ($initUser, $isAuthenticated) {
@@ -1828,6 +1828,9 @@ Waiting for database diagnostic handshake...
               <svg class="w-3.5 h-3.5 stroke-slate-700 stroke-2 fill-none" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               <span>Export CSV</span>
             </button>
+            <button type="button" onclick="Workspace.open('statement')" class="btn btn-primary btn-sm">
+              <span>Statement PDF</span>
+            </button>
           </div>
         </div>
       </div>
@@ -2012,7 +2015,15 @@ Waiting for database diagnostic handshake...
               </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <label class="block text-[11px] font-bold text-emerald-900">M-Pesa Confirmation Message <span id="exp-mpesa-req" class="text-rose-500">*</span></label>
+                <span id="exp-mpesa-parsed" class="text-[10px] font-mono text-emerald-700"></span>
+              </div>
+              <textarea id="exp-mpesa-msg" rows="2" oninput="App.onExpenseMpesaInput('record')" placeholder="Paste full M-Pesa SMS here — auto-fills amount used, transaction charge, code &amp; payee..." class="form-control text-xs font-mono"></textarea>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label class="block text-[11px] font-semibold text-slate-700 mb-1">Expense / Investment Category <span class="text-rose-500">*</span></label>
                 <select id="exp-type-id" required class="form-control text-xs">
@@ -2020,8 +2031,12 @@ Waiting for database diagnostic handshake...
                 </select>
               </div>
               <div>
-                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Amount (KES) <span class="text-rose-500">*</span></label>
+                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Amount Used (KES) <span class="text-rose-500">*</span></label>
                 <input type="number" id="exp-amount" required min="1" step="0.01" placeholder="e.g. 15000" class="form-control text-xs font-mono">
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Transaction Charge (KES)</label>
+                <input type="number" id="exp-tx-cost" min="0" step="0.01" value="0" placeholder="e.g. 23" class="form-control text-xs font-mono">
               </div>
             </div>
 
@@ -3084,10 +3099,18 @@ Waiting for database diagnostic handshake...
           <input type="checkbox" id="edit-exp-is-capital" class="rounded border-indigo-400 text-indigo-600 focus:ring-0">
           <span>Counts toward Equity / Capital Shares</span>
         </label>
-        <div class="grid grid-cols-2 gap-2.5">
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-700 mb-1">M-Pesa Confirmation Message</label>
+          <textarea id="edit-exp-mpesa-msg" rows="2" oninput="App.onExpenseMpesaInput('edit')" placeholder="Paste M-Pesa SMS to auto-fill amount, charge &amp; code..." class="form-control text-xs font-mono"></textarea>
+        </div>
+        <div class="grid grid-cols-3 gap-2.5">
           <div>
             <label class="block text-[11px] font-semibold text-slate-700 mb-1">Amount (KES) *</label>
             <input type="number" id="edit-exp-amount" required min="1" step="0.01" class="form-control text-xs font-mono font-bold">
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-700 mb-1">Tx Charge (KES)</label>
+            <input type="number" id="edit-exp-tx-cost" min="0" step="0.01" value="0" class="form-control text-xs font-mono">
           </div>
           <div>
             <label class="block text-[11px] font-semibold text-slate-700 mb-1">Expense Date *</label>
@@ -3212,6 +3235,7 @@ Waiting for database diagnostic handshake...
   <script src="assets/js/app.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/workspace.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/field-work.js?v=<?php echo $assetVersion; ?>"></script>
+  <script src="assets/js/planning.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/choices.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/pdf-lib.min.js?v=<?php echo $assetVersion; ?>"></script>
   <script src="assets/js/share.js?v=<?php echo $assetVersion; ?>"></script>

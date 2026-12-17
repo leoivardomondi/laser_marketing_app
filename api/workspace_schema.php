@@ -97,7 +97,9 @@ function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
             'machine_health' => 'VARCHAR(30) NULL', 'version' => 'INT NOT NULL DEFAULT 1'],
         'workspace_order_lines' => ['trackable' => 'INT NOT NULL DEFAULT 0'],
         'workspace_invoice_payments' => ['account_paid_to' => "VARCHAR(150) NOT NULL DEFAULT ''",
-            'payee' => "VARCHAR(150) NOT NULL DEFAULT ''"]
+            'payee' => "VARCHAR(150) NOT NULL DEFAULT ''",
+            'mpesa_message' => "TEXT NULL",
+            'transaction_cost_cents' => 'INT NOT NULL DEFAULT 0']
     ];
     foreach ($columns as $table => $fields) {
         $existing = $sqlite
@@ -128,6 +130,16 @@ function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
         id $id, project_id INT NOT NULL, actor_id INT NOT NULL, stage VARCHAR(10) NOT NULL,
         taken_at DATETIME NOT NULL, jpeg MEDIUMTEXT NOT NULL,
         FOREIGN KEY (project_id) REFERENCES workspace_order_projects(id)
+    )$engine");
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_field_plans (
+        id $id, employee_id INT NOT NULL, destination VARCHAR(150) NOT NULL,
+        departure DATETIME NOT NULL, return_home DATETIME NOT NULL, legs TEXT NOT NULL,
+        transport_cents BIGINT NOT NULL, lunch_cents INT NOT NULL, lunch_mode VARCHAR(10) NOT NULL,
+        notes VARCHAR(500) NULL, version INT NOT NULL DEFAULT 1, cancelled_at DATETIME NULL
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_expense_funds (
+        expense_id INT PRIMARY KEY, account_name VARCHAR(150) NOT NULL
     )$engine");
 
     // Holder 0 represents the storeroom. All other holders are employee IDs.

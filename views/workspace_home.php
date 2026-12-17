@@ -11,7 +11,9 @@ $workspaceApps = [
     ['purchases', 'Purchases', 'Supplier orders and receipts', 'amber'],
     ['stock', 'Stock', 'Machines and tracked goods', 'green'],
     ['expenses', 'Expenses', 'Business expenses and claims', 'rose'],
-    ['employees', 'Employees', 'Staff directory', 'violet'],
+    ['plans', 'Field plans', 'Transport fares and lunch estimates', 'amber'],
+    ['funds', 'Cash planning', 'Operational, reserve and daily probability', 'teal'],
+    ['employees', 'Employees', 'Staff directory and account access', 'violet'],
     ['accounting', 'Accounting', 'Financial reports and ledger', 'slate'],
 ];
 $workspaceTools = [
@@ -31,6 +33,8 @@ $workspaceIcons = [
     'stock' => '<path d="M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10M8 5l9 4"/>',
     'purchases' => '<rect x="4" y="7" width="16" height="14" rx="3"/><path d="M8 9V6a4 4 0 0 1 8 0v3m-7 6 2 2 4-4"/>',
     'expenses' => '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6m-6 4h6m-6 4h3"/>',
+    'plans' => '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    'funds' => '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M7 12h.01M17 12h.01"/>',
     'employees' => '<circle cx="10" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2M17 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 2 4v2"/>',
     'projects' => '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18m-12 0v11m6-11v11"/>',
     'accounting' => '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 5h2m4 0h2m-8 4h2m4 0h2"/>',
@@ -52,6 +56,8 @@ $workspaceAccess = [
     'purchases' => $workspaceFinance,
     'stock' => $workspaceFinance && $workspaceManager,
     'expenses' => $workspaceFinance,
+    'plans' => $isAuthenticated && !isReferrerRole($initUser),
+    'funds' => $workspaceManager && $workspaceFinance,
     'employees' => $workspaceManager && $hasInitMod('app_dashboard'),
     'accounting' => $workspaceFinance,
 ];

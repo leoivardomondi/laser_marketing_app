@@ -202,5 +202,233 @@ const SalesShare = {
     }
     await finish();
     return new File([await pdf.save()], String(doc.ref).replace(/[^\w-]/g, '_') + '.pdf', {type:'application/pdf'});
+  },
+
+  async statementPdf(stmt) {
+    const pdf = await PDFLib.PDFDocument.create();
+    const period = stmt.period || {};
+    const biz = stmt.business || {};
+    const summary = stmt.summary || {};
+    pdf.setTitle(`Statement of Accounts (${period.from || ''} to ${period.to || ''})`);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 1190;
+    canvas.height = 1684;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(2, 2);
+
+    const ink = '#14253a', teal = '#14665e', muted = '#526578', rose = '#942334', bgTint = '#f4f8fa';
+    const money = cents => {
+      const n = Number(cents || 0) / 100;
+      const abs = Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return (n < 0 ? '-KES ' : 'KES ') + abs;
+    };
+    const num = cents => {
+      const n = Number(cents || 0) / 100;
+      const abs = Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      return (n < 0 ? '-' : '') + abs;
+    };
+
+    let y = 0;
+    function text(value, x, top, size, width, bold = false, right = false, color = ink) {
+      ctx.font = (bold ? 'bold ' : '') + size + 'px Arial, sans-serif';
+      ctx.fillStyle = color;
+      ctx.textAlign = right ? 'right' : 'left';
+      ctx.fillText(String(value ?? ''), x, top, width);
+    }
+
+    function startPage(isFirst) {
+      ctx.fillStyle = 'white';
+      ctx.fillRect(0, 0, 595, 842);
+      text(biz.name || 'LaserTag Pro Kenya', 38, 46, 16, 290, true, false, teal);
+      text([biz.phone, biz.email].filter(Boolean).join('  ·  '), 38, 63, 9.5, 290, false, false, muted);
+      if (biz.location) text(biz.location, 38, 76, 9, 290, false, false, muted);
+
+      text('STATEMENT OF ACCOUNTS', 557, 46, 16, 230, true, true, ink);
+      text(`${period.from || ''} to ${period.to || ''}`, 557, 63, 10, 230, true, true, teal);
+      text(`Account: ${period.account_label || 'All Accounts'}`, 557, 76, 9.5, 230, false, true, muted);
+
+      ctx.fillStyle = '#d3e1e8';
+      ctx.fillRect(38, 86, 519, 1);
+      y = 100;
+
+      if (isFirst) {
+        // Summary 4-column box
+        ctx.fillStyle = bgTint;
+        ctx.fillRect(38, y, 519, 52);
+        ctx.strokeStyle = '#d3e1e8';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(38, y, 519, 52);
+
+        const boxes = [
+          ['TOTAL INFLOWS', money(summary.total_in_cents), teal],
+          ['TOTAL OUTFLOWS', money(summary.total_out_cents), rose],
+          ['NET CASH FLOW', money(summary.net_cents), Number(summary.net_cents || 0) >= 0 ? teal : rose],
+          ['INVOICE RECEIVABLES', money(summary.invoices_balance_cents), ink]
+        ];
+        boxes.forEach(([lbl, val, col], idx) => {
+          const bx = 48 + idx * 128;
+          text(lbl, bx, y + 18, 8, 120, true, false, muted);
+          text(val, bx, y + 38, 11.5, 120, true, false, col);
+        });
+        y += 68;
+      }
+    }
+
+    async function finishPage() {
+      text(`Generated: ${stmt.generated_at || ''}  ·  ${period.account_label || 'All Accounts'}`, 38, 812, 8.5, 390, false, false, muted);
+      text('Page ' + (pdf.getPageCount() + 1), 557, 812, 8.5, 95, false, true, muted);
+      const image = await pdf.embedJpg(canvas.toDataURL('image/jpeg', 0.94));
+      pdf.addPage([595, 842]).drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
+    }
+
+    async function ensureSpace(need) {
+      if (y + need > 785) {
+        await finishPage();
+        startPage(false);
+      }
+    }
+
+    async function drawSectionHeader(title, cols) {
+      await ensureSpace(46);
+      text(title, 38, y + 12, 11, 519, true, false, ink);
+      y += 18;
+      ctx.fillStyle = teal;
+      ctx.fillRect(38, y, 519, 22);
+      cols.forEach(([lbl, x, right]) => {
+        text(lbl, x, y + 14.5, 8.5, 180, true, !!right, 'white');
+      });
+      y += 22;
+    }
+
+    startPage(true);
+
+    // 1. Account Breakdown
+    if (stmt.by_account?.length) {
+      await drawSectionHeader('ACCOUNT BREAKDOWN', [
+        ['Account', 44, false],
+        ['Role', 240, false],
+        ['Inflows (KES)', 355, true],
+        ['Outflows (KES)', 455, true],
+        ['Net (KES)', 551, true]
+      ]);
+      for (const acc of stmt.by_account) {
+        await ensureSpace(20);
+        text(acc.account_name, 44, y + 14, 9.5, 185, true);
+        text(acc.role_tag || 'Account', 240, y + 14, 9, 80, false, false, muted);
+        text(num(acc.in_cents), 355, y + 14, 9.5, 85, false, true, teal);
+        text(num(acc.out_cents), 455, y + 14, 9.5, 85, false, true, rose);
+        text(num(acc.net_cents), 551, y + 14, 9.5, 85, true, true, Number(acc.net_cents) >= 0 ? ink : rose);
+        y += 20;
+        ctx.fillStyle = '#e6eef3';
+        ctx.fillRect(38, y, 519, 1);
+      }
+      y += 14;
+    }
+
+    // 2. Individual Invoices Breakdown
+    await drawSectionHeader(`INDIVIDUAL INVOICES & SALES (${stmt.invoices?.length || 0})`, [
+      ['Ref', 44, false],
+      ['Date', 112, false],
+      ['Individual / Client', 172, false],
+      ['Status', 330, false],
+      ['Total', 415, true],
+      ['Paid', 485, true],
+      ['Balance', 551, true]
+    ]);
+    if (!stmt.invoices?.length) {
+      await ensureSpace(22);
+      text('No invoices or sales recorded in this period.', 44, y + 14, 9.5, 450, false, false, muted);
+      y += 24;
+    } else {
+      for (const inv of stmt.invoices) {
+        await ensureSpace(20);
+        text(inv.ref, 44, y + 14, 9, 64, true);
+        text(inv.date, 112, y + 14, 8.5, 56, false, false, muted);
+        text(inv.customer, 172, y + 14, 9, 152, false);
+        text(inv.status, 330, y + 14, 8.5, 48, true, false, inv.status === 'Paid' ? teal : rose);
+        text(num(inv.total_cents), 415, y + 14, 9, 65, false, true);
+        text(num(inv.paid_cents), 485, y + 14, 9, 65, false, true, teal);
+        text(num(inv.balance_cents), 551, y + 14, 9, 62, true, true, Number(inv.balance_cents) > 0 ? rose : ink);
+        y += 20;
+        ctx.fillStyle = '#e6eef3';
+        ctx.fillRect(38, y, 519, 1);
+      }
+      await ensureSpace(22);
+      ctx.fillStyle = bgTint;
+      ctx.fillRect(38, y, 519, 20);
+      text('Invoices Totals', 44, y + 14, 9, 200, true);
+      text(num(summary.invoices_total_cents), 415, y + 14, 9, 65, true, true);
+      text(num(summary.invoices_paid_cents), 485, y + 14, 9, 65, true, true, teal);
+      text(num(summary.invoices_balance_cents), 551, y + 14, 9, 62, true, true, rose);
+      y += 26;
+    }
+
+    y += 10;
+
+    // 3. Individual Expenses Breakdown
+    await drawSectionHeader(`INDIVIDUAL EXPENSES (${stmt.expenses?.length || 0})`, [
+      ['Ref', 44, false],
+      ['Date', 110, false],
+      ['Category', 168, false],
+      ['Staff / Payee', 288, false],
+      ['Account / Method', 405, false],
+      ['Amount (KES)', 551, true]
+    ]);
+    if (!stmt.expenses?.length) {
+      await ensureSpace(22);
+      text('No approved expenses recorded in this period.', 44, y + 14, 9.5, 450, false, false, muted);
+      y += 24;
+    } else {
+      for (const exp of stmt.expenses) {
+        await ensureSpace(20);
+        text(exp.ref, 44, y + 14, 8.5, 62, true);
+        text(exp.date, 110, y + 14, 8.5, 54, false, false, muted);
+        text(exp.category, 168, y + 14, 8.5, 114, false);
+        text(exp.individual, 288, y + 14, 8.5, 112, false);
+        text(exp.account, 405, y + 14, 8, 86, false, false, muted);
+        text(num(exp.amount_cents), 551, y + 14, 9, 64, true, true, rose);
+        y += 20;
+        ctx.fillStyle = '#e6eef3';
+        ctx.fillRect(38, y, 519, 1);
+      }
+      await ensureSpace(22);
+      ctx.fillStyle = bgTint;
+      ctx.fillRect(38, y, 519, 20);
+      text('Expenses Total', 44, y + 14, 9, 200, true);
+      text(money(summary.expenses_total_cents), 551, y + 14, 9.5, 120, true, true, rose);
+      y += 26;
+    }
+
+    y += 10;
+
+    // 4. Chronological Account Ledger
+    if (stmt.ledger?.length) {
+      await drawSectionHeader(`CHRONOLOGICAL ACCOUNT LEDGER (${stmt.ledger.length} entries)`, [
+        ['Date', 44, false],
+        ['Ref', 102, false],
+        ['Individual / Details', 170, false],
+        ['In (KES)', 405, true],
+        ['Out (KES)', 475, true],
+        ['Balance', 551, true]
+      ]);
+      for (const row of stmt.ledger) {
+        await ensureSpace(20);
+        text(row.date, 44, y + 14, 8.5, 54, false, false, muted);
+        text(row.ref, 102, y + 14, 8.5, 64, true);
+        text(`${row.type}: ${row.individual}`, 170, y + 14, 8.5, 175, false);
+        text(row.credit_cents > 0 ? num(row.credit_cents) : '-', 405, y + 14, 8.5, 56, false, true, teal);
+        text(row.debit_cents > 0 ? num(row.debit_cents) : '-', 475, y + 14, 8.5, 62, false, true, rose);
+        text(num(row.running_balance_cents), 551, y + 14, 8.5, 70, true, true, Number(row.running_balance_cents) >= 0 ? ink : rose);
+        y += 20;
+        ctx.fillStyle = '#e6eef3';
+        ctx.fillRect(38, y, 519, 1);
+      }
+    }
+
+    await finishPage();
+    const safeAcct = String(period.account_label || 'all').replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'all';
+    const fileName = `Statement_${safeAcct}_${period.from || ''}_to_${period.to || ''}.pdf`;
+    return new File([await pdf.save()], fileName, { type: 'application/pdf' });
   }
 };

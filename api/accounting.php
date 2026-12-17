@@ -10,6 +10,7 @@
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/planning.php';
 
 $pdo = Database::getConnection();
 $action = $_GET['action'] ?? ($_POST['action'] ?? 'summary');
@@ -172,7 +173,8 @@ function consumeExpenseUnlock(PDO $pdo, int $id): void {
 }
 
 if ($action === 'expenses') {
-    $stmt = $pdo->prepare("SELECT e.*, u.unlocked_by FROM accounting_expenses e
+    $stmt = $pdo->prepare("SELECT e.*, u.unlocked_by, f.account_name FROM accounting_expenses e
+        LEFT JOIN workspace_expense_funds f ON f.expense_id = e.id
         LEFT JOIN workspace_expense_unlocks u ON u.expense_id = e.id
         WHERE COALESCE(e.entry_kind, 'expense') = 'expense'" . ($canApprove ? '' : ' AND e.recorded_by = ?') .
         ' ORDER BY e.expense_date DESC, e.id DESC');
@@ -180,7 +182,7 @@ if ($action === 'expenses') {
     sendJsonResponse(['success' => true, 'rows' => $stmt->fetchAll(), 'today' => date('Y-m-d'),
         'types' => $pdo->query("SELECT id, name, is_active FROM expense_types WHERE category_group != 'capital' ORDER BY name")->fetchAll(),
         'staff' => $canApprove ? $pdo->query("SELECT id, name FROM users WHERE role NOT IN ('referrer','partner') ORDER BY name")->fetchAll() : [],
-        'can_approve' => $canApprove, 'admin' => $accessLevel === 'full_admin',
+        'accounts' => $canApprove ? cashAccounts() : [], 'can_approve' => $canApprove, 'admin' => $accessLevel === 'full_admin',
         'global_unlock' => $canApprove && Database::isFinancialEditingUnlocked()]);
 }
 
@@ -310,9 +312,19 @@ if ($action === 'summary') {
                 SELECT i.id FROM workspace_invoices i JOIN workspace_orders o ON o.id = i.order_id WHERE o.is_purchase = 0 AND i.cancelled_at IS NULL
             ) AND DATE(paid_at) BETWEEN ? AND ?');
         $invoicePayments->execute([$dateFrom, $dateTo]);
-        $grossBilled = (float)($rev['gross_billed_revenue'] ?? 0) + (float)$invoiced['billed_cents'] / 100;
+
+        $unbilledOrderStmt = $pdo->prepare("SELECT COUNT(*) AS order_count, COALESCE(SUM(total_cents), 0) AS order_cents
+            FROM workspace_orders
+            WHERE is_purchase = 0
+              AND status = 'confirmed'
+              AND id NOT IN (SELECT order_id FROM workspace_invoices WHERE cancelled_at IS NULL)
+              AND DATE(created_at) BETWEEN ? AND ?");
+        $unbilledOrderStmt->execute([$dateFrom, $dateTo]);
+        $unbilledOrders = $unbilledOrderStmt->fetch();
+
+        $grossBilled = (float)($rev['gross_billed_revenue'] ?? 0) + ((float)$invoiced['billed_cents'] + (float)($unbilledOrders['order_cents'] ?? 0)) / 100;
         $collectedRev = (float)($rev['collected_revenue'] ?? 0) + (float)$invoicePayments->fetchColumn() / 100;
-        $receivables = (float)($rev['unpaid_receivables'] ?? 0) + (float)$invoiced['due_cents'] / 100;
+        $receivables = (float)($rev['unpaid_receivables'] ?? 0) + ((float)$invoiced['due_cents'] + (float)($unbilledOrders['order_cents'] ?? 0)) / 100;
         $bookingCommissions = (float)($rev['booking_commissions'] ?? 0);
 
         // B. Approved & Pending Operating Expenses in date range (excludes Capital/Equity injections from P&L expenses)
@@ -327,6 +339,7 @@ if ($action === 'summary') {
                 COALESCE(SUM(CASE WHEN status = 'approved' AND $isOpCond AND category_group = 'payroll' THEN amount ELSE 0 END), 0) AS payroll_expenses,
                 COALESCE(SUM(CASE WHEN status = 'approved' AND $isOpCond AND category_group = 'equipment' THEN amount ELSE 0 END), 0) AS equipment_expenses,
                 COALESCE(SUM(CASE WHEN status = 'approved' AND $isOpCond AND category_group = 'operating' THEN amount ELSE 0 END), 0) AS operating_expenses,
+                COALESCE(SUM(CASE WHEN status = 'approved' AND $isOpCond THEN COALESCE(transaction_cost, 0) ELSE 0 END), 0) AS expense_tx_charges,
                 COALESCE(SUM(CASE WHEN status = 'approved' AND NOT $isOpCond THEN amount ELSE 0 END), 0) AS period_capital_investments
             FROM accounting_expenses
             WHERE expense_date >= ? AND expense_date <= ?
@@ -334,7 +347,17 @@ if ($action === 'summary') {
         $expAggStmt->execute([$dateFrom, $dateTo]);
         $expAgg = $expAggStmt->fetch();
 
-        $totalApprovedExp = (float)($expAgg['total_approved_expenses'] ?? 0);
+        $purchTxStmt = $pdo->prepare("SELECT COUNT(CASE WHEN COALESCE(p.transaction_cost_cents, 0) > 0 THEN 1 END) AS tx_count,
+            COALESCE(SUM(COALESCE(p.transaction_cost_cents, 0)), 0) AS tx_cents
+            FROM workspace_invoice_payments p
+            JOIN workspace_invoices i ON i.id = p.invoice_id
+            JOIN workspace_orders o ON o.id = i.order_id
+            WHERE o.is_purchase = 1 AND i.cancelled_at IS NULL AND DATE(p.paid_at) BETWEEN ? AND ?");
+        $purchTxStmt->execute([$dateFrom, $dateTo]);
+        $purchTx = $purchTxStmt->fetch();
+
+        $txCharges = (float)($expAgg['expense_tx_charges'] ?? 0) + ((float)($purchTx['tx_cents'] ?? 0) / 100);
+        $totalApprovedExp = (float)($expAgg['total_approved_expenses'] ?? 0) + $txCharges;
         $totalPendingExp = (float)($expAgg['total_pending_expenses'] ?? 0);
         $pendingCount = (int)($expAgg['pending_count'] ?? 0);
         $periodCapitalInv = (float)($expAgg['period_capital_investments'] ?? 0);
@@ -343,7 +366,7 @@ if ($action === 'summary') {
         $marketingExp = (float)($expAgg['marketing_expenses'] ?? 0);
         $payrollExp = (float)($expAgg['payroll_expenses'] ?? 0);
         $equipmentExp = (float)($expAgg['equipment_expenses'] ?? 0);
-        $operatingExp = (float)($expAgg['operating_expenses'] ?? 0);
+        $operatingExp = (float)($expAgg['operating_expenses'] ?? 0) + $txCharges;
 
         // P&L Calculations (Cash Collected basis)
         $grossProfit = $collectedRev - $cogsExp;
@@ -363,6 +386,15 @@ if ($action === 'summary') {
         ");
         $byTypeStmt->execute([$dateFrom, $dateTo]);
         $byType = $byTypeStmt->fetchAll();
+        if ($txCharges > 0) {
+            $byType[] = [
+                'expense_type_name' => 'M-Pesa & Transaction Charges',
+                'category_group' => 'operating',
+                'entry_count' => (int)($purchTx['tx_count'] ?? 0) + (int)$pdo->query("SELECT COUNT(*) FROM accounting_expenses WHERE status = 'approved' AND COALESCE(transaction_cost, 0) > 0 AND expense_date >= '$dateFrom' AND expense_date <= '$dateTo'")->fetchColumn(),
+                'total_amount' => $txCharges
+            ];
+            usort($byType, fn($a, $b) => ((float)$b['total_amount'] <=> (float)$a['total_amount']));
+        }
 
         // D. 6-Month P&L Trend (always last 6 calendar months)
         $monthlyTrend = [];
@@ -385,12 +417,15 @@ if ($action === 'summary') {
             $mRev += (float)$invoicePayments->fetchColumn() / 100;
 
             $mExpStmt = $pdo->prepare("
-                SELECT COALESCE(SUM(amount), 0)
+                SELECT COALESCE(SUM(amount + COALESCE(transaction_cost, 0)), 0)
                 FROM accounting_expenses
                 WHERE status = 'approved' AND $isOpCond AND expense_date >= ? AND expense_date <= ?
             ");
             $mExpStmt->execute([$mStart, $mEnd]);
             $mExp = (float)$mExpStmt->fetchColumn();
+            $purchTxStmt->execute([$mStart, $mEnd]);
+            $mPurchTx = $purchTxStmt->fetch();
+            $mExp += ((float)($mPurchTx['tx_cents'] ?? 0) / 100);
 
             $monthlyTrend[] = [
                 'month' => $mLabel,
@@ -474,6 +509,7 @@ if ($action === 'summary') {
             'date_to' => $dateTo,
             'total_bookings' => (int)($rev['total_bookings'] ?? 0),
             'total_invoices' => (int)$invoiced['invoice_count'],
+            'total_unbilled_orders' => (int)($unbilledOrders['order_count'] ?? 0),
             'gross_billed_revenue' => $grossBilled,
             'collected_revenue' => $collectedRev,
             'unpaid_receivables' => $receivables,
@@ -485,6 +521,7 @@ if ($action === 'summary') {
             'payroll_expenses' => $payrollExp,
             'equipment_expenses' => $equipmentExp,
             'operating_expenses' => $operatingExp,
+            'transaction_charges' => $txCharges,
             'total_opex' => $totalOpex,
             'total_approved_expenses' => $totalApprovedExp,
             'total_pending_expenses' => $totalPendingExp,
@@ -532,6 +569,15 @@ if ($action === 'summary') {
 // -------------------------------------------------------------
 // 2. RECORD NEW EXPENSE
 // -------------------------------------------------------------
+function saveExpenseAccount(PDO $pdo, int $id, array $data, bool $canApprove): void {
+    if (!$canApprove || !array_key_exists('account_name', $data)) return;
+    $account = trim((string)$data['account_name']);
+    $pdo->prepare('DELETE FROM workspace_expense_funds WHERE expense_id = ?')->execute([$id]);
+    if ($account !== '' && ($data['paid_by_type'] ?? 'company') === 'company') {
+        $pdo->prepare('INSERT INTO workspace_expense_funds (expense_id,account_name) VALUES (?,?)')->execute([$id, mb_substr($account,0,150)]);
+    }
+}
+
 if ($action === 'create_expense') {
     $typeId = intval($requestData['expense_type_id'] ?? 0);
     $amount = floatval($requestData['amount'] ?? 0);
@@ -540,6 +586,22 @@ if ($action === 'create_expense') {
     $referenceNo = trim($requestData['reference_no'] ?? '');
     $vendorPayee = trim($requestData['vendor_payee'] ?? '');
     $description = trim($requestData['description'] ?? '');
+    $mpesaMessage = trim((string)($requestData['mpesa_message'] ?? ''));
+    $txCost = isset($requestData['transaction_cost']) && $requestData['transaction_cost'] !== ''
+        ? max(0.0, floatval($requestData['transaction_cost'])) : null;
+
+    if ($mpesaMessage !== '') {
+        $parsedMpesa = parseOutgoingMpesaMessage($mpesaMessage);
+        if ($amount <= 0 && $parsedMpesa['amount'] > 0) $amount = $parsedMpesa['amount'];
+        if ($txCost === null) $txCost = $parsedMpesa['transaction_cost'];
+        if ($referenceNo === '' && $parsedMpesa['code'] !== '') $referenceNo = $parsedMpesa['code'];
+        if ($vendorPayee === '' && $parsedMpesa['payee'] !== '') $vendorPayee = $parsedMpesa['payee'];
+    }
+    $txCost = $txCost ?? 0.0;
+
+    if (strtolower($paymentMethod) === 'mpesa' && $mpesaMessage === '') {
+        sendJsonResponse(['success' => false, 'error' => 'Please paste the M-Pesa confirmation message so amount used and transaction charges are recorded.'], 400);
+    }
 
     if ($typeId <= 0 || $amount <= 0) {
         sendJsonResponse(['success' => false, 'error' => 'Please select an expense type and enter an amount greater than 0.'], 400);
@@ -577,24 +639,28 @@ if ($action === 'create_expense') {
         $approvedAt = null;
     }
 
+    $pdo->beginTransaction();
     $ins = $pdo->prepare("
         INSERT INTO accounting_expenses (
             expense_ref, expense_type_id, expense_type_name, category_group,
             entry_kind, is_capital_share, paid_by_type, paid_by_staff_id, paid_by_staff_name, reimbursement_status,
-            amount, expense_date, payment_method, reference_no, vendor_payee,
+            amount, transaction_cost, mpesa_message, expense_date, payment_method, reference_no, vendor_payee,
             description, status, recorded_by, recorded_by_name,
             approved_by, approved_by_name, approved_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ");
     $ins->execute([
         $expenseRef, $expType['id'], $expType['name'], $expType['category_group'],
         $capFields['entry_kind'], $capFields['is_capital_share'], $capFields['paid_by_type'],
         $capFields['paid_by_staff_id'], $capFields['paid_by_staff_name'], $capFields['reimbursement_status'],
-        $amount, $expenseDate, $paymentMethod, $referenceNo, $vendorPayee,
+        $amount, $txCost, $mpesaMessage, $expenseDate, $paymentMethod, $referenceNo, $vendorPayee,
         $description, $status, (int)$authUser['id'], $authUser['name'],
         $approvedBy, $approvedByName, $approvedAt
     ]);
 
+    $expenseId = (int)$pdo->lastInsertId();
+    saveExpenseAccount($pdo, $expenseId, $requestData, $canApprove);
+    $pdo->commit();
     $kindLabel = $capFields['is_capital_share'] ? 'Capital / Investment entry' : ($capFields['entry_kind'] === 'product_purchase' ? 'Product Purchase' : 'Expense');
     $msg = ($status === 'approved')
         ? "{$kindLabel} {$expenseRef} (KES " . number_format($amount, 2) . ") recorded" . ($capFields['is_capital_share'] ? ' and credited toward Capital & Shares.' : ' and posted to P&L.')
@@ -604,7 +670,7 @@ if ($action === 'create_expense') {
         'success' => true,
         'message' => $msg,
         'expense_ref' => $expenseRef,
-        'id' => (int)$pdo->lastInsertId(),
+        'id' => $expenseId,
         'status' => $status
     ]);
 }
@@ -688,6 +754,16 @@ if ($action === 'update_expense') {
     }
 
     $capFields = normalizeExpenseCapitalFields($requestData, $expType, $authUser, $pdo, $existing);
+    $mpesaMessage = array_key_exists('mpesa_message', $requestData)
+        ? trim((string)$requestData['mpesa_message'])
+        : (string)($existing['mpesa_message'] ?? '');
+    $txCost = array_key_exists('transaction_cost', $requestData) && $requestData['transaction_cost'] !== ''
+        ? max(0.0, floatval($requestData['transaction_cost']))
+        : (float)($existing['transaction_cost'] ?? 0);
+    if ($mpesaMessage !== '' && (!array_key_exists('transaction_cost', $requestData) || $requestData['transaction_cost'] === '')) {
+        $parsedMpesa = parseOutgoingMpesaMessage($mpesaMessage);
+        if ($parsedMpesa['transaction_cost'] > 0) $txCost = $parsedMpesa['transaction_cost'];
+    }
 
     $newVals = [
         'expense_type_name' => $expType['name'],
@@ -698,6 +774,8 @@ if ($action === 'update_expense') {
         'paid_by_staff_name' => $capFields['paid_by_staff_name'] ?? '',
         'reimbursement_status' => $capFields['reimbursement_status'],
         'amount' => $amount,
+        'transaction_cost' => $txCost,
+        'mpesa_message' => $mpesaMessage,
         'expense_date' => $expenseDate,
         'payment_method' => $paymentMethod,
         'reference_no' => $referenceNo,
@@ -720,14 +798,15 @@ if ($action === 'update_expense') {
         UPDATE accounting_expenses
         SET expense_type_id = ?, expense_type_name = ?, category_group = ?,
             entry_kind = ?, is_capital_share = ?, paid_by_type = ?, paid_by_staff_id = ?, paid_by_staff_name = ?, reimbursement_status = ?,
-            amount = ?, expense_date = ?, payment_method = ?, reference_no = ?, vendor_payee = ?, description = ?
+            amount = ?, transaction_cost = ?, mpesa_message = ?, expense_date = ?, payment_method = ?, reference_no = ?, vendor_payee = ?, description = ?
         WHERE id = ?
     ")->execute([
         $expType['id'], $expType['name'], $expType['category_group'],
         $capFields['entry_kind'], $capFields['is_capital_share'], $capFields['paid_by_type'],
         $capFields['paid_by_staff_id'], $capFields['paid_by_staff_name'], $capFields['reimbursement_status'],
-        $amount, $expenseDate, $paymentMethod, $referenceNo, $vendorPayee, $description, $id
+        $amount, $txCost, $mpesaMessage, $expenseDate, $paymentMethod, $referenceNo, $vendorPayee, $description, $id
     ]);
+    saveExpenseAccount($pdo, $id, $requestData, $canApprove);
     $pdo->commit();
 
     sendJsonResponse([

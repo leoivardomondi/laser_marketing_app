@@ -1,6 +1,6 @@
 const Workspace = {
   request: 0,
-  titles: { expenses: 'Expenses', purchases: 'Purchases', stock: 'Stock', contacts: 'Contacts', sales: 'Sales', invoices: 'Invoices', projects: 'Projects', employees: 'Employees' },
+  titles: { plans: 'Field plans', funds: 'Cash planning', statement: 'Statement of accounts', expenses: 'Expenses', purchases: 'Purchases', stock: 'Stock', contacts: 'Contacts', sales: 'Sales', invoices: 'Invoices', projects: 'Projects', employees: 'Employees' },
 
   can(section) {
     const role = App.currentUser?.role;
@@ -9,6 +9,8 @@ const Workspace = {
     const accounting = App.hasModuleAccess('app_accounting') && !['referrer', 'partner'].includes(role);
     if (section === 'projects') return sales || (!['referrer', 'partner'].includes(role) && App.hasModuleAccess('app_jobs'));
     if (section === 'invoices') return sales || (manager && accounting);
+    if (section === 'plans') return Boolean(role) && !['referrer','partner'].includes(role);
+    if (section === 'funds' || section === 'statement') return manager && accounting;
     if (section === 'stock') return manager && accounting;
     if (section === 'employees') return manager && App.hasModuleAccess('app_dashboard');
     if (['accounting', 'purchases', 'expenses'].includes(section)) return accounting;
@@ -66,7 +68,7 @@ const Workspace = {
   },
 
   async api(action, params = {}, payload = null) {
-    const endpoint = ['expenses','unlock_expense','lock_expense','create_expense','update_expense','update_expense_status','cancel_expense','restore_expense'].includes(action) ? 'accounting' : 'workspace';
+    const endpoint = ['create_user','update_user_access','update_user_status','delete_user'].includes(action) ? 'admin' : ['expenses','unlock_expense','lock_expense','create_expense','update_expense','update_expense_status','cancel_expense','restore_expense'].includes(action) ? 'accounting' : 'workspace';
     const url = 'api/' + endpoint + '.php?' + new URLSearchParams({ action, ...params });
     const response = await fetch(url, {
       method: payload === null ? 'GET' : 'POST',
@@ -99,7 +101,7 @@ const Workspace = {
   },
 
   async open(section, id = 0, contactId = 0, share = false) {
-    const access = { expense: 'expenses', expense_edit: 'expenses', purchase: 'purchases', purchase_edit: 'purchases', contact: 'contacts', contact_edit: 'contacts', quote: 'sales', order: 'sales', order_edit: 'sales', invoice: 'invoices', project: 'projects' };
+    const access = { employee:'employees', employee_edit:'employees', plan:'plans', plan_edit:'plans', expense: 'expenses', expense_edit: 'expenses', purchase: 'purchases', purchase_edit: 'purchases', contact: 'contacts', contact_edit: 'contacts', quote: 'sales', order: 'sales', order_edit: 'sales', invoice: 'invoices', project: 'projects' };
     if (!this.can(access[section] || section)) return;
     const ticket = ++this.request;
     if (section === 'accounting') {
@@ -107,10 +109,20 @@ const Workspace = {
       return;
     }
     const module = access[section] || section;
-    const heading = this.titles[module];
+    const heading = this.titles[module] || 'Workspace';
     this.frame(heading, '<p class="ws-empty" role="status">Loading…</p>');
     App.switchView('workspace', ['sales', 'invoices', 'projects'].includes(module) ? module : '');
     try {
+      if (section === 'employee' || section === 'employee_edit') {
+        const data = await this.api('employee',{id});
+        if (this.current(ticket)) this.employeeView(data, section === 'employee_edit');
+        return;
+      }
+      if (module === 'plans') {
+        const data = await this.api('plans');
+        if (this.current(ticket)) section === 'plans' ? this.planList(data) : this.planView(data,Number(id),section === 'plan_edit');
+        return;
+      }
       if (module === 'expenses') return await this.expenseView(section, Number(id), ticket);
       let data;
       const purchase = section === 'purchase_edit';
@@ -126,7 +138,9 @@ const Workspace = {
       } else {
         data = await this.api(section, id ? { id } : {});
         if (!this.current(ticket)) return;
-        if (section === 'stock') this.stockList(data);
+        if (section === 'funds') this.fundsView(data);
+        else if (section === 'statement') this.statementView(data);
+        else if (section === 'stock') this.stockList(data);
         else if (this.titles[section]) this.list(section, data.contacts || data.rows);
         else if (section === 'contact') this.contactDetail(data);
         else {
@@ -163,7 +177,7 @@ const Workspace = {
   },
 
   status(value) {
-    const labels = { approved:'Approved', cancelled:'Cancelled', pending:'Pending', rejected:'Rejected', healthy:'Healthy', service_due:'Needs service', faulty:'Faulty',
+    const labels = { active:'Active', suspended:'Archived', pending_approval:'Pending approval', marketer_installer:'Marketer & installer', approved:'Approved', cancelled:'Cancelled', pending:'Pending', rejected:'Rejected', healthy:'Healthy', service_due:'Needs service', faulty:'Faulty',
       accepted:'Accepted', paused:'Paused', stopped:'Stopped', backorder:'Backorder', finished:'Finished', draft: 'Draft quote', confirmed: 'Sales order', unpaid: 'Unpaid', received: 'Received', ordered: 'Purchase order', request: 'Draft purchase', partial: 'Partially paid', paid: 'Paid', planned: 'Planned', in_progress: 'In progress', completed: 'Completed', personal: 'Personal', business: 'Business' };
     return `<span class="ws-status" data-status="${App.esc(value)}">${App.esc(labels[value] || value)}</span>`;
   },
@@ -189,7 +203,7 @@ const Workspace = {
     const createActions = {
       contacts: this.button('New contact', "Workspace.open('contact_edit')", 'primary'),
       sales: this.button('Vehicle bookings', "App.switchView('sales')") + this.button('New quote', "Workspace.open('quote')", 'primary'),
-      employees: App.hasModuleAccess('app_admin') ? this.button('Manage users', "App.switchView('admin'); App.switchAdminSubTab('users')") : ''
+      employees: App.currentUser?.role === 'admin' ? this.button('New employee', "Workspace.open('employee_edit')", 'primary') : ''
     };
     const empty = { contacts: 'Create a contact to start a quote.', sales: 'Create your first quotation.', invoices: 'Create an invoice from a confirmed order.', projects: 'Confirmed sales orders appear here for installers to accept.', employees: 'No employees found.' };
     if (section === 'purchases') {
@@ -215,7 +229,7 @@ const Workspace = {
         case 'projects':
           return this.row(this.projectRef(row), [row.customer_name, row.installer || 'Unassigned'].join(' · '), this.status(row.status), `Workspace.open('project', ${id})`);
         case 'employees':
-          return this.row(row.name, [row.email, row.phone].filter(Boolean).join(' · '), this.status(row.role) + this.status(row.account_status || 'active'));
+          return this.row(row.name, [row.email, row.phone].filter(Boolean).join(' · '), this.status(this.staffRoles[row.role] || row.role) + this.status(row.account_status || 'active'), `Workspace.open('employee', ${id})`);
       }
     }).join('');
     this.frame(this.titles[section], list ? `
@@ -362,7 +376,9 @@ const Workspace = {
       .map(([label, value]) => `<div><dt>${label}</dt><dd>${App.esc(value)}</dd></div>`).join('') + '</dl>';
   },
 
-  contactDetail({ record, orders }) {
+  contactDetail(data) {
+    if (!data?.record) throw new Error('Contact not found.');
+    const { record, orders } = data;
     const id = Number(record.id);
     this.frame(record.name, `
       <div class="ws-card">${this.status(record.kind)}${this.details([
@@ -549,7 +565,8 @@ const Workspace = {
   },
 
   documentDetail(section, data) {
-    const { record, lines } = data;
+    if (!data?.record) throw new Error('Record not found.');
+    const { record, lines = [] } = data;
     const project = section === 'project';
     const invoice = section === 'invoice';
     const purchase = Boolean(Number(record.is_purchase));
@@ -706,19 +723,22 @@ const Workspace = {
 
   paymentsPanel(id, data, balance) {
     const {payments, record, business, today} = data;
-    const payee = Number(record.is_purchase) ? record.customer_name : business?.name;
+    const isPurchase = Boolean(Number(record.is_purchase));
+    const payee = isPurchase ? record.customer_name : business?.name;
     return `<div class="ws-card"><div class="ws-subhead"><h2>Payments</h2>
       ${data.can_record_payment && balance > 0 ? this.button(Number(record.paid_cents) ? 'Pay balance' : 'Pay', "document.getElementById('ws-pay').showModal()", 'primary') : ''}</div>
       ${payments.length ? '<div class="ws-list">' + payments.map(payment => this.row(payment.method,
-        [payment.paid_at.slice(0, 10), payment.reference, payment.account_paid_to, payment.payee].filter(Boolean).join(' · '),
+        [payment.paid_at.slice(0, 10), payment.reference, payment.account_paid_to, payment.payee, Number(payment.transaction_cost_cents) > 0 ? 'Fee ' + this.money(payment.transaction_cost_cents) : ''].filter(Boolean).join(' · '),
         '<strong>' + this.money(payment.amount_cents) + '</strong>')).join('') + '</div>' : '<p class="ws-muted">No payments recorded.</p>'}
       ${data.can_record_payment && balance > 0 ? `<dialog id="ws-pay" aria-label="Pay invoice" class="ws-dialog">
         <form class="ws-form" onsubmit="Workspace.recordPayment(event, ${id})">
           <h2>Pay invoice · ${this.money(balance)} due</h2>
+          <label>M-Pesa confirmation message${isPurchase ? ' (required for M-Pesa)' : ''}<textarea name="mpesa_message" rows="2" ${isPurchase ? 'required' : ''} oninput="Workspace.parseMpesaIntoForm(this)" placeholder="Paste full M-Pesa SMS to auto-fill amount, charge &amp; reference"></textarea></label>
           <label>Amount paid (KES)<input type="number" inputmode="decimal" name="amount" required min="0.01" max="${Math.min(balance, 999999999) / 100}" step="0.01" value="${(Math.min(balance, 999999999) / 100).toFixed(2)}"></label>
+          <label>Transaction charge (KES)<input type="number" inputmode="decimal" name="transaction_cost" min="0" step="0.01" value="0"></label>
           <label>Payment date<input type="date" name="payment_date" required max="${today}" value="${today}"></label>
-          <label>Method<select name="method"><option>Cash</option><option>M-Pesa</option><option>Bank</option><option>Other</option></select></label>
-          <label>Account paid to<input name="account_paid_to" required maxlength="150" placeholder="Account name or number"></label>
+          <label>Method<select name="method" onchange="Workspace.togglePayMpesaRequired(this, ${isPurchase})"><option ${isPurchase ? '' : 'selected'}>Cash</option><option ${isPurchase ? 'selected' : ''}>M-Pesa</option><option>Bank</option><option>Other</option></select></label>
+          <label>Account paid to<input name="account_paid_to" required maxlength="150" list="ws-fund-options" placeholder="Account name or number"></label>${this.accountChoices(data.accounts)}
           <label>Payee<input name="payee" required maxlength="150" value="${App.esc(payee)}"></label>
           <label>Payment reference<input name="reference" required maxlength="100"></label>
           <div class="ws-actions"><button type="submit" class="ws-button ws-primary">Record payment</button>
@@ -726,6 +746,28 @@ const Workspace = {
           <p class="ws-feedback" role="alert"></p>
         </form></dialog>` : ''}
     </div>`;
+  },
+
+  togglePayMpesaRequired(select, isPurchase) {
+    const msg = select.form?.elements?.mpesa_message;
+    if (msg && isPurchase) msg.required = (select.value === 'M-Pesa');
+  },
+
+  parseMpesaIntoForm(textarea) {
+    const parsed = App.parseMpesaOutgoing(textarea?.value || '');
+    if (!parsed) return;
+    const form = textarea.form;
+    if (!form) return;
+    const el = form.elements;
+    if (el.amount && parsed.amount > 0) el.amount.value = parsed.amount.toFixed(2);
+    if (el.transaction_cost) el.transaction_cost.value = parsed.transaction_cost.toFixed(2);
+    if (el.reference && parsed.code) el.reference.value = parsed.code;
+    if (el.reference_no && parsed.code) el.reference_no.value = parsed.code;
+    if (el.vendor_payee && parsed.payee && !el.vendor_payee.value.trim()) el.vendor_payee.value = parsed.payee;
+    if (el.expense_date && parsed.date) el.expense_date.value = parsed.date;
+    if (el.payment_date && parsed.date) el.payment_date.value = parsed.date;
+    if (el.payment_method) el.payment_method.value = 'mpesa';
+    if (el.method) el.method.value = 'M-Pesa';
   },
 
   recordPayment(event, id) {

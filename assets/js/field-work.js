@@ -16,9 +16,11 @@ Object.assign(Workspace, {
         ${extra}<div><button type="submit" class="ws-button">${text}</button></div><p class="ws-feedback" role="alert"></p></form>`;
       this.frame(row.expense_ref, `<section class="ws-card">
         <div class="ws-subhead"><h2>${App.esc(row.expense_type_name)}</h2>${this.status(row.status)}</div>
-        <div class="ws-total"><span>Amount</span><strong>${this.money(Math.round(row.amount*100))}</strong></div>
+        <div class="ws-total"><span>Amount used</span><strong>${this.money(Math.round(row.amount*100))}</strong></div>
+        ${Number(row.transaction_cost || 0) > 0 ? `<div class="ws-total"><span>M-Pesa transaction charge</span><strong>${this.money(Math.round(row.transaction_cost*100))}</strong></div>
+        <div class="ws-total ws-balance"><span>Total outflow</span><strong>${this.money(Math.round((Number(row.amount)+Number(row.transaction_cost))*100))}</strong></div>` : ''}
         ${this.details([['Date',row.expense_date],['Payee',row.vendor_payee],['Payment method',row.payment_method],
-          ['Reference',row.reference_no],['Paid by',row.paid_by_staff_name || 'Company'],['Recorded by',row.recorded_by_name],
+          ['Reference',row.reference_no],['M-Pesa message',row.mpesa_message],['Paid by',row.paid_by_staff_name || 'Company'],['Recorded by',row.recorded_by_name],
           ['Description',row.description],['Reimbursement',row.paid_by_type === 'staff_reimburse' ? row.reimbursement_status : '']])}
         ${!cancelled && data.can_approve ? `<div class="ws-subhead ws-lock"><span>${data.global_unlock ? 'Financial records unlocked in Accounting' : unlocked ? 'Unlocked for one change' : 'Locked · Admin unlock required for editing'}</span>
           ${data.admin && !data.global_unlock ? control(unlocked ? 'lock_expense' : 'unlock_expense', unlocked ? 'Lock expense' : 'Unlock expense') : ''}</div>` : ''}
@@ -35,7 +37,10 @@ Object.assign(Workspace, {
       <div class="ws-actions">${['all','pending','approved','rejected','cancelled'].map(status =>
         `<button type="button" class="ws-button" aria-pressed="${status === 'all'}" data-expense="${status}" onclick="Workspace.filterExpenses(this)">${status[0].toUpperCase()+status.slice(1)}</button>`).join('')}</div></div>
       <div class="ws-list" id="ws-expenses"></div><div id="ws-expense-total" class="ws-card ws-total" aria-live="polite"></div>`,
-      this.button('Accounting', "Workspace.open('accounting')") + this.button('New expense', "Workspace.open('expense_edit')", 'primary'));
+      this.button('Accounting', "Workspace.open('accounting')") +
+      (this.can('funds') ? this.button('Cash planning', "Workspace.open('funds')") : '') +
+      (this.can('plans') ? this.button('Field plans', "Workspace.open('plans')") : '') +
+      this.button('New expense', "Workspace.open('expense_edit')", 'primary'));
     this.filterExpenses();
   },
 
@@ -61,11 +66,13 @@ Object.assign(Workspace, {
     if (row.payment_method && !methods.some(m => m[0] === row.payment_method)) methods.push([row.payment_method,row.payment_method]);
     this.frame(id ? 'Edit ' + row.expense_ref : 'New expense', `<form class="ws-form ws-card" onsubmit="Workspace.expenseAction(event,'${id ? 'update_expense' : 'create_expense'}',${id})">
       <div class="ws-fields">
+        <label class="ws-field-wide">M-Pesa confirmation message<textarea name="mpesa_message" rows="2" oninput="Workspace.parseMpesaIntoForm(this)" placeholder="Paste full M-Pesa SMS to auto-fill amount, charge, code &amp; payee">${App.esc(row.mpesa_message)}</textarea></label>
         <label>Expense type<select name="expense_type_id" required><option value="">Find a type…</option>${options(data.types.filter(t=>Number(t.is_active) || t.id == row.expense_type_id).map(t=>[t.id,t.name]),row.expense_type_id)}</select></label>
         <label>Date<input name="expense_date" type="date" required value="${App.esc(row.expense_date || data.today)}"></label>
-        <label>Amount (KES)<input type="number" name="amount" required step="0.01" min="0.01" max="9999999999.99" value="${App.esc(row.amount)}"></label>
+        <label>Amount used (KES)<input type="number" name="amount" required step="0.01" min="0.01" max="9999999999.99" value="${App.esc(row.amount)}"></label>
+        <label>Transaction charge (KES)<input type="number" name="transaction_cost" step="0.01" min="0" value="${App.esc(row.transaction_cost ?? 0)}"></label>
         <label>Vendor or payee<input name="vendor_payee" maxlength="150" value="${App.esc(row.vendor_payee)}"></label>
-        <label>Method<select name="payment_method">${options(methods,row.payment_method)}</select></label>
+        <label>Method<select name="payment_method">${options(methods,row.payment_method || 'mpesa')}</select></label>
         <label>Reference<input name="reference_no" maxlength="100" value="${App.esc(row.reference_no)}"></label>
         <label>Paid by<select name="paid_by_type" onchange="Workspace.expensePayer(this)">${options([['company','Company'],['staff_reimburse','Staff · Reimburse'],['staff_capital','Staff · Capital contribution']],row.paid_by_type)}</select></label>
         ${data.can_approve ? `<label data-payer>Employee<select name="paid_by_staff_id"><option value="">Current employee</option>${options(data.staff.map(u=>[u.id,u.name]),row.paid_by_staff_id)}</select></label>` : ''}

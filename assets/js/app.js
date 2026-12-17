@@ -5966,7 +5966,10 @@ const App = {
       });
       const data = await res.json();
       if (!data.success) {
-        App.notify(data.error || 'Unable to load accounting data.');
+        const msg = data.error || 'Unable to load accounting data.';
+        App.notify(msg, 'error');
+        const tbody = document.getElementById('pnl-statement-tbody');
+        if (tbody) tbody.innerHTML = `<tr><td class="py-3 text-rose-600 text-center" colspan="2">${this.esc(msg)}</td></tr>`;
         return;
       }
 
@@ -5974,6 +5977,8 @@ const App = {
       this.renderAccountingUI(data);
     } catch (e) {
       console.error('Error loading accounting data:', e);
+      const tbody = document.getElementById('pnl-statement-tbody');
+      if (tbody) tbody.innerHTML = '<tr><td class="py-3 text-rose-600 text-center" colspan="2">Failed to load financial statement. Please refresh or try again.</td></tr>';
     }
   },
 
@@ -6290,7 +6295,7 @@ const App = {
       const netColor = pnl.net_profit >= 0 ? 'text-emerald-700' : 'text-rose-700';
       tbody.innerHTML = `
         <tr class="bg-slate-50 font-bold text-slate-700 uppercase text-[10px]"><td colspan="2" class="py-1.5 px-2">1. Revenue / Income</td></tr>
-        <tr><td class="py-2 px-2 text-slate-600">Gross Billed Sales (${pnl.total_bookings} bookings, ${pnl.total_invoices || 0} invoices)</td><td class="py-2 px-2 text-right font-mono text-slate-700">${fmt(pnl.gross_billed_revenue)}</td></tr>
+        <tr><td class="py-2 px-2 text-slate-600">Gross Billed Sales (${pnl.total_bookings} bookings, ${pnl.total_invoices || 0} invoices${pnl.total_unbilled_orders ? `, ${pnl.total_unbilled_orders} uninvoiced orders` : ''})</td><td class="py-2 px-2 text-right font-mono text-slate-700">${fmt(pnl.gross_billed_revenue)}</td></tr>
         <tr><td class="py-2 px-2 text-slate-500 pl-5">Less: Unpaid Customer Receivables</td><td class="py-2 px-2 text-right font-mono text-amber-700">(${fmt(pnl.unpaid_receivables)})</td></tr>
         <tr class="bg-sky-50/60 font-bold"><td class="py-2 px-2 text-sky-900">Total Collected Cash Revenue</td><td class="py-2 px-2 text-right font-mono text-sky-900">${fmt(pnl.collected_revenue)}</td></tr>
 
@@ -6302,7 +6307,8 @@ const App = {
         <tr><td class="py-2 px-2 text-slate-600">Marketing &amp; Field Operations (Fuel, Posters, Travel)</td><td class="py-2 px-2 text-right font-mono text-rose-700">(${fmt(pnl.marketing_expenses)})</td></tr>
         <tr><td class="py-2 px-2 text-slate-600">Staff Wages, Installer &amp; Marketer Allowances</td><td class="py-2 px-2 text-right font-mono text-rose-700">(${fmt(pnl.payroll_expenses)})</td></tr>
         <tr><td class="py-2 px-2 text-slate-600">Laser Equipment &amp; Maintenance</td><td class="py-2 px-2 text-right font-mono text-rose-700">(${fmt(pnl.equipment_expenses)})</td></tr>
-        <tr><td class="py-2 px-2 text-slate-600">General Operating (Rent, Airtime, Permits, Utilities)</td><td class="py-2 px-2 text-right font-mono text-rose-700">(${fmt(pnl.operating_expenses)})</td></tr>
+        <tr><td class="py-2 px-2 text-slate-600">General Operating (Rent, Airtime, Permits, Utilities)</td><td class="py-2 px-2 text-right font-mono text-rose-700">(${fmt(Math.max(0, Number(pnl.operating_expenses || 0) - Number(pnl.transaction_charges || 0)))})</td></tr>
+        <tr><td class="py-2 px-2 text-slate-600">M-Pesa &amp; Transaction Charges</td><td class="py-2 px-2 text-right font-mono text-rose-700">(${fmt(pnl.transaction_charges || 0)})</td></tr>
         <tr class="font-semibold"><td class="py-2 px-2 text-slate-800">Total Operating Expenses</td><td class="py-2 px-2 text-right font-mono text-rose-800">(${fmt(pnl.total_opex)})</td></tr>
 
         <tr class="bg-slate-900 text-white font-bold text-xs">
@@ -6485,7 +6491,10 @@ const App = {
             </div>
           </div>
           <div class="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 border-t sm:border-t-0 border-slate-200 pt-2 sm:pt-0">
-            <div class="text-sm font-black font-mono text-slate-900">${fmt(exp.amount)}</div>
+            <div class="text-right">
+              <div class="text-sm font-black font-mono text-slate-900">${fmt(exp.amount)}</div>
+              ${Number(exp.transaction_cost || 0) > 0 ? `<div class="text-[10px] font-mono text-rose-700">+ Fee: ${fmt(exp.transaction_cost)} (Total: ${fmt(Number(exp.amount) + Number(exp.transaction_cost))})</div>` : ''}
+            </div>
             ${actionsHtml ? `<div class="flex flex-wrap items-center gap-1.5 justify-end">${actionsHtml}</div>` : ''}
           </div>
         </div>
@@ -6554,6 +6563,59 @@ const App = {
     }
   },
 
+  parseMpesaOutgoing: function (msg) {
+    const text = String(msg || '').trim();
+    if (!text) return null;
+    const codeM = text.match(/\b([A-Z0-9]{10})\b\s+Confirmed/i) || text.match(/\b([A-Z]{2}[A-Z0-9]{8})\b/);
+    const amtM = text.match(/Ksh\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+    const txM = text.match(/Transaction\s+cost[,:\s]*Ksh\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+    const payeeM = text.match(/(?:sent|paid)\s+to\s+(.+?)(?:\s+on\s+\d|\.\s+on\s+\d|\.\s*New\s+M-?PESA|$)/i)
+      || text.match(/Withdraw\s+Ksh[0-9,.]+\s+from\s+(.+?)(?:\s+New\s+M-?PESA|$)/i);
+    const dateM = text.match(/\bon\s+(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/i);
+    let isoDate = '';
+    if (dateM) {
+      const yr = dateM[3].length === 2 ? '20' + dateM[3] : dateM[3];
+      isoDate = `${yr}-${dateM[2].padStart(2, '0')}-${dateM[1].padStart(2, '0')}`;
+    }
+    return {
+      code: codeM ? codeM[1].toUpperCase() : '',
+      amount: amtM ? parseFloat(amtM[1].replace(/,/g, '')) : 0,
+      transaction_cost: txM ? parseFloat(txM[1].replace(/,/g, '')) : 0,
+      payee: payeeM ? payeeM[1].replace(/\s+/g, ' ').replace(/[.\s]+$/, '') : '',
+      date: isoDate
+    };
+  },
+
+  onExpenseMpesaInput: function (mode) {
+    const pfx = mode === 'edit' ? 'edit-exp-' : 'exp-';
+    const msgEl = document.getElementById(pfx + 'mpesa-msg');
+    const parsedEl = document.getElementById('exp-mpesa-parsed');
+    const parsed = this.parseMpesaOutgoing(msgEl?.value || '');
+    if (!parsed) {
+      if (parsedEl && mode !== 'edit') parsedEl.textContent = '';
+      return;
+    }
+    const amtEl = document.getElementById(pfx + 'amount');
+    const txEl = document.getElementById(pfx + 'tx-cost');
+    const refEl = document.getElementById(mode === 'edit' ? 'edit-exp-ref' : 'exp-ref-no');
+    const vendorEl = document.getElementById(pfx + 'vendor');
+    const dateEl = document.getElementById(pfx + 'date');
+    const methodEl = document.getElementById(mode === 'edit' ? 'edit-exp-method' : 'exp-payment-method');
+    if (methodEl) methodEl.value = 'mpesa';
+    if (amtEl && parsed.amount > 0) amtEl.value = parsed.amount;
+    if (txEl) txEl.value = parsed.transaction_cost;
+    if (refEl && parsed.code) refEl.value = parsed.code;
+    if (vendorEl && parsed.payee && !vendorEl.value.trim()) vendorEl.value = parsed.payee;
+    if (dateEl && parsed.date) dateEl.value = parsed.date;
+    if (parsedEl && mode !== 'edit') {
+      const parts = [];
+      if (parsed.amount > 0) parts.push(`Used: KES ${parsed.amount.toLocaleString()}`);
+      parts.push(`Fee: KES ${parsed.transaction_cost.toLocaleString()}`);
+      if (parsed.code) parts.push(`Ref: ${parsed.code}`);
+      parsedEl.textContent = parts.join(' · ');
+    }
+  },
+
   openEditExpenseModal: async function (expenseId) {
     if (!await this.ensureFinancialUnlocked()) return;
     const exp = (this._accountingExpensesCache || []).find(x => parseInt(x.id) === parseInt(expenseId));
@@ -6573,7 +6635,9 @@ const App = {
     document.getElementById('edit-exp-staff-id').value = exp.paid_by_staff_id ? String(exp.paid_by_staff_id) : '';
     document.getElementById('edit-exp-staff-custom').value = (!exp.paid_by_staff_id && exp.paid_by_staff_name) ? exp.paid_by_staff_name : '';
     document.getElementById('edit-exp-is-capital').checked = (Number(exp.is_capital_share || 0) === 1);
+    document.getElementById('edit-exp-mpesa-msg').value = exp.mpesa_message || '';
     document.getElementById('edit-exp-amount').value = parseFloat(exp.amount || 0);
+    document.getElementById('edit-exp-tx-cost').value = parseFloat(exp.transaction_cost || 0);
     document.getElementById('edit-exp-date').value = exp.expense_date || '';
     document.getElementById('edit-exp-method').value = exp.payment_method || 'mpesa';
     document.getElementById('edit-exp-ref').value = exp.reference_no || '';
@@ -6601,7 +6665,9 @@ const App = {
       paid_by_staff_id: staffIdVal ? parseInt(staffIdVal) : null,
       paid_by_staff_name: staffCustomVal,
       is_capital_share: document.getElementById('edit-exp-is-capital')?.checked ? 1 : 0,
+      mpesa_message: document.getElementById('edit-exp-mpesa-msg')?.value?.trim() || '',
       amount: parseFloat(document.getElementById('edit-exp-amount').value || 0),
+      transaction_cost: parseFloat(document.getElementById('edit-exp-tx-cost')?.value || 0),
       expense_date: document.getElementById('edit-exp-date').value,
       payment_method: document.getElementById('edit-exp-method').value,
       reference_no: document.getElementById('edit-exp-ref').value.trim(),
@@ -6645,6 +6711,13 @@ const App = {
       const paidByType = document.getElementById('exp-paid-by-type')?.value || 'company';
       const isCapShare = document.getElementById('exp-is-capital-share')?.checked ? 1 : 0;
 
+      const paymentMethod = document.getElementById('exp-payment-method')?.value || 'mpesa';
+      const mpesaMsg = document.getElementById('exp-mpesa-msg')?.value?.trim() || '';
+      if (paymentMethod === 'mpesa' && !mpesaMsg) {
+        App.notify('Please paste the M-Pesa confirmation message so amount used and transaction charges are recorded.', 'warning');
+        return;
+      }
+
       const payload = {
         expense_type_id: document.getElementById('exp-type-id')?.value,
         entry_kind: entryKind,
@@ -6652,9 +6725,11 @@ const App = {
         paid_by_staff_id: staffIdVal ? parseInt(staffIdVal) : null,
         paid_by_staff_name: staffCustomVal,
         is_capital_share: isCapShare,
+        mpesa_message: mpesaMsg,
         amount: document.getElementById('exp-amount')?.value,
+        transaction_cost: document.getElementById('exp-tx-cost')?.value || 0,
         expense_date: document.getElementById('exp-date')?.value,
-        payment_method: document.getElementById('exp-payment-method')?.value,
+        payment_method: paymentMethod,
         vendor_payee: document.getElementById('exp-vendor')?.value,
         reference_no: document.getElementById('exp-ref-no')?.value,
         description: document.getElementById('exp-description')?.value

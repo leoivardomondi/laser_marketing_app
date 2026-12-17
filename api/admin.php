@@ -299,6 +299,26 @@ if ($action === 'email_logs') {
 // -------------------------------------------------------------
 // 5. LIST OPERATIONAL USERS (With Modular Effective Permissions & Assigned Areas)
 // -------------------------------------------------------------
+if (in_array($action, ['create_user', 'update_user_status', 'update_user_access', 'delete_user'], true)) {
+    if (!isAdminRole($authUser) || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        sendJsonResponse(['success'=>false, 'error'=>'Switch to the administrator account to manage users.'], 403);
+    }
+    if (isset($requestData['modules']) && (!is_array($requestData['modules']) || !$requestData['modules']
+        || array_diff($requestData['modules'], array_keys(AVAILABLE_MODULES)))) {
+        sendJsonResponse(['success'=>false, 'error'=>'Select at least one valid app, or archive the employee.'], 400);
+    }
+    $targetId = (int)($requestData['user_id'] ?? 0);
+    if ($targetId && $action === 'delete_user') {
+        $busy = $pdo->prepare("SELECT 1 FROM workspace_machines WHERE installer_id = ?
+            UNION ALL SELECT 1 FROM workspace_stock WHERE holder_id = ? AND quantity_units > 0
+            UNION ALL SELECT 1 FROM workspace_order_projects WHERE installer_id = ? AND status NOT IN ('completed','cancelled')");
+        $busy->execute([$targetId, $targetId, $targetId]);
+        if ($busy->fetchColumn()) {
+            sendJsonResponse(['success'=>false, 'error'=>'Reassign stock and machines and close active projects before deleting the account. Archive it to block sign-in immediately.'], 409);
+        }
+    }
+}
+
 if ($action === 'users') {
     $stmt = $pdo->query("SELECT id, name, email, phone, role, account_status, enabled_modules, assigned_areas, created_at FROM users ORDER BY id ASC");
     $users = $stmt->fetchAll();
@@ -322,7 +342,7 @@ if ($action === 'create_user') {
     $name = trim($requestData['name'] ?? '');
     $email = strtolower(trim($requestData['email'] ?? ''));
     $phone = trim($requestData['phone'] ?? '');
-    $validRoles = ['marketer', 'installer', 'marketer_installer', 'manager', 'admin'];
+    $validRoles = ['marketer', 'sales', 'technician', 'installer', 'marketer_installer', 'manager', 'admin'];
     $role = in_array($requestData['role'] ?? '', $validRoles) ? $requestData['role'] : 'marketer';
     $password = $requestData['password'] ?? '';
     $customModules = isset($requestData['modules']) && is_array($requestData['modules']) ? json_encode(array_values($requestData['modules'])) : null;
@@ -346,6 +366,7 @@ if ($action === 'create_user') {
     $roleLabel = ($role === 'marketer_installer') ? 'MARKETER + INSTALLER' : strtoupper($role);
     sendJsonResponse([
         'success' => true,
+        'id' => (int)$pdo->lastInsertId(),
         'message' => "User '$name' added and activated with role: $roleLabel."
     ]);
 }
@@ -369,7 +390,7 @@ if ($action === 'update_user_status') {
         sendJsonResponse(['success' => false, 'error' => 'User account not found.'], 404);
     }
 
-    if (strtolower($target['email']) === strtolower(SUPER_ADMIN_EMAIL) && $newStatus !== 'active') {
+    if (($userId === 1 || $userId === (int)$authUser['id'] || strtolower($target['email']) === strtolower(SUPER_ADMIN_EMAIL)) && $newStatus !== 'active') {
         sendJsonResponse(['success' => false, 'error' => 'Root Super Admin account cannot be suspended.'], 403);
     }
 
@@ -389,7 +410,7 @@ if ($action === 'update_user_status') {
 if ($action === 'update_user_role') {
     $userId = intval($requestData['user_id'] ?? 0);
     $newRole = strtolower(trim($requestData['role'] ?? ''));
-    $validRoles = ['marketer', 'installer', 'marketer_installer', 'manager', 'admin'];
+    $validRoles = ['marketer', 'sales', 'technician', 'installer', 'marketer_installer', 'manager', 'admin'];
 
     if ($userId <= 0 || !in_array($newRole, $validRoles)) {
         sendJsonResponse(['success' => false, 'error' => 'Invalid user ID or staff role. Referrers do not have app access.'], 400);
@@ -459,7 +480,7 @@ if ($action === 'update_user_access') {
 
     $name = trim((string)($requestData['name'] ?? $existing['name']));
     $phone = trim((string)($requestData['phone'] ?? ($existing['phone'] ?? '')));
-    $validRoles = ['marketer', 'installer', 'marketer_installer', 'manager', 'admin'];
+    $validRoles = ['marketer', 'sales', 'technician', 'installer', 'marketer_installer', 'manager', 'admin'];
     $role = isset($requestData['role']) && in_array(strtolower(trim($requestData['role'])), $validRoles)
         ? strtolower(trim($requestData['role']))
         : $existing['role'];
@@ -475,6 +496,20 @@ if ($action === 'update_user_access') {
         $role = 'admin';
         $status = 'active';
     }
+
+    if ($userId === (int)$authUser['id'] && ($status !== 'active' || $role !== 'admin')) {
+        sendJsonResponse(['success'=>false, 'error'=>'You cannot remove your own administrator access.'], 403);
+    }
+    $email = strtolower(trim((string)($requestData['email'] ?? $existing['email'])));
+    if ($isRootAdmin && $email !== strtolower($existing['email'])) {
+        sendJsonResponse(['success'=>false, 'error'=>'The root sign-in email is configured separately.'], 403);
+    }
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 191) {
+        sendJsonResponse(['success'=>false, 'error'=>'Enter a valid email address.'], 400);
+    }
+    $other = $pdo->prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?');
+    $other->execute([$email, $userId]);
+    if ($other->fetchColumn()) sendJsonResponse(['success'=>false,'error'=>'That sign-in email is already in use.'],409);
 
     // Sanitize App Areas / Modules
     $validKeys = array_keys(AVAILABLE_MODULES);
@@ -504,11 +539,11 @@ if ($action === 'update_user_access') {
 
     if ($newPass !== '') {
         $hash = password_hash($newPass, PASSWORD_BCRYPT);
-        $pdo->prepare("UPDATE users SET name = ?, phone = ?, role = ?, account_status = ?, enabled_modules = ?, assigned_areas = ?, password_hash = ? WHERE id = ?")
-            ->execute([$name, $phone, $role, $status, $jsonModules, $jsonAreas, $hash, $userId]);
+        $pdo->prepare("UPDATE users SET name = ?, email = ?, phone = ?, role = ?, account_status = ?, enabled_modules = ?, assigned_areas = ?, password_hash = ? WHERE id = ?")
+            ->execute([$name, $email, $phone, $role, $status, $jsonModules, $jsonAreas, $hash, $userId]);
     } else {
-        $pdo->prepare("UPDATE users SET name = ?, phone = ?, role = ?, account_status = ?, enabled_modules = ?, assigned_areas = ? WHERE id = ?")
-            ->execute([$name, $phone, $role, $status, $jsonModules, $jsonAreas, $userId]);
+        $pdo->prepare("UPDATE users SET name = ?, email = ?, phone = ?, role = ?, account_status = ?, enabled_modules = ?, assigned_areas = ? WHERE id = ?")
+            ->execute([$name, $email, $phone, $role, $status, $jsonModules, $jsonAreas, $userId]);
     }
 
     $oldAreasStr = implode(', ', parseAssignedAreas($existing['assigned_areas'] ?? null)) ?: 'All Areas';
@@ -524,6 +559,7 @@ if ($action === 'update_user_access') {
         $authUser,
         [
             'name' => $existing['name'],
+            'email' => $existing['email'],
             'phone' => $existing['phone'] ?? '',
             'role' => $existing['role'],
             'account_status' => $existing['account_status'] ?? 'active',
@@ -532,6 +568,7 @@ if ($action === 'update_user_access') {
         ],
         [
             'name' => $name,
+            'email' => $email,
             'phone' => $phone,
             'role' => $role,
             'account_status' => $status,
@@ -547,7 +584,7 @@ if ($action === 'update_user_access') {
         'user' => [
             'id' => $userId,
             'name' => $name,
-            'email' => $existing['email'],
+            'email' => $email,
             'phone' => $phone,
             'role' => $role,
             'account_status' => $status,

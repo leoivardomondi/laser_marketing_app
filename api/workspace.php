@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/field_work.php';
+require_once __DIR__ . '/planning.php';
 
 $user = requireAuth();
 $pdo = Database::getConnection();
@@ -119,6 +120,23 @@ try {
 
     if ($method === 'GET') {
         switch ($action) {
+            case 'plans':
+                workspaceRequire(!isReferrerRole($user), 'Staff access required.', 403);
+                $result['rows'] = workspaceQuery($pdo, 'SELECT p.*, u.name AS employee FROM workspace_field_plans p
+                    LEFT JOIN users u ON u.id = p.employee_id WHERE 1=1' . ($employees ? '' : ' AND p.employee_id = ?') .
+                    ' ORDER BY p.departure DESC, p.id DESC', $employees ? [] : [$owner])->fetchAll();
+                foreach ($result['rows'] as &$row) $row['legs'] = json_decode($row['legs'], true);
+                unset($row);
+                $result['today'] = substr(fieldNow(), 0, 10);
+                break;
+            case 'funds':
+                workspaceRequire($finance, 'Accounting management access required.', 403);
+                $result = spendingPlan($pdo);
+                break;
+            case 'statement':
+                workspaceRequire($finance && $manager, 'Manager or Admin accounting access required.', 403);
+                $result = accountStatement($pdo, $_GET);
+                break;
             case 'project_photo':
                 workspaceRequire($sales || $jobs, 'Project access required.', 403);
                 $photo = workspaceQuery($pdo, 'SELECT f.jpeg FROM workspace_project_photos f
@@ -270,12 +288,31 @@ try {
                 }
                 if ($action === 'invoice') {
                     $result['billing'] = $billing;
+                    if ($finance && !$purchase) $result['accounts'] = cashAccounts();
                     $result['can_record_payment'] = $finance && !$row['invoice_cancelled_at'];
                     $result['today'] = date('Y-m-d');
                     $result['payments'] = workspaceQuery($pdo, 'SELECT amount_cents, method, reference, paid_at, account_paid_to, payee
                         FROM workspace_invoice_payments WHERE invoice_id = ? ORDER BY id', [$id])->fetchAll();
                 }
                 $pdo->commit();
+                break;
+            case 'employee':
+                workspaceRequire($employees, 'Management access required.', 403);
+                $record = $id ? workspaceQuery($pdo, "SELECT id,name,email,phone,role,account_status,enabled_modules,assigned_areas,created_at
+                    FROM users WHERE id=? AND role NOT IN ('referrer','partner')", [$id])->fetch() : null;
+                workspaceRequire(!$id || $record, 'Employee not found.', 404);
+                if ($record) {
+                    $record['modules'] = $record['role'] === 'admin' ? array_keys(AVAILABLE_MODULES) : getUserEffectiveModules($record);
+                    $record['areas'] = parseAssignedAreas($record['assigned_areas']);
+                    $record['root'] = $id === 1 || strcasecmp($record['email'], SUPER_ADMIN_EMAIL) === 0;
+                    unset($record['enabled_modules'], $record['assigned_areas']);
+                }
+                $result['can_manage'] = isAdminRole($user) && isActualAdmin($user);
+                $result['record'] = $record;
+                $result['catalog'] = AVAILABLE_MODULES;
+                foreach (['installer','technician','sales','marketer','marketer_installer','manager','admin'] as $role) {
+                    $result['defaults'][$role] = getDefaultRoleModules($role);
+                }
                 break;
             case 'employees':
                 workspaceRequire($employees, 'Management access is required.', 403);
@@ -287,6 +324,27 @@ try {
         }
     } else {
         switch ($action) {
+            case 'save_plan':
+                workspaceRequire(!isReferrerRole($user), 'Staff access required.', 403);
+                $id = saveFieldPlan($pdo, $owner, $id, $input);
+                break;
+            case 'cancel_plan':
+                workspaceRequire(!isReferrerRole($user), 'Staff access required.', 403);
+                $changed = workspaceQuery($pdo, 'UPDATE workspace_field_plans SET cancelled_at=?, version=version+1
+                    WHERE id=? AND employee_id=? AND version=? AND cancelled_at IS NULL',
+                    [fieldNow(), $id, $owner, (int)($input['version'] ?? 0)]);
+                workspaceRequire($changed->rowCount() === 1, 'Plan changed or unavailable.', 409);
+                break;
+            case 'save_funds':
+                workspaceRequire($finance && isAdminRole($user), 'Only administrators can choose accounts.', 403);
+                $operational = workspaceText($input['operational'] ?? '', 150, 'operational account', true);
+                $reserve = workspaceText($input['reserve'] ?? '', 150, 'reserve account', true);
+                workspaceRequire(mb_strtolower($operational) !== mb_strtolower($reserve), 'Choose two different accounts.');
+                $accounts = ['operational'=>$operational, 'reserve'=>$reserve];
+                $old = cashAccounts();
+                workspaceRequire(Database::setSetting('workspace_cash_accounts', json_encode($accounts, JSON_THROW_ON_ERROR)), 'Could not save accounts.', 500);
+                Database::logChange('accounts', 0, 'Cash accounts', 'save_funds', $user, $old, $accounts);
+                break;
             case 'save_machine':
                 workspaceRequire($finance, 'Stock management access required.', 403);
                 $id = fieldSaveMachine($pdo, $input);
@@ -492,8 +550,20 @@ try {
                 break;
             case 'record_payment':
                 workspaceRequire($finance, 'Accounting management access is required.', 403);
-                $amount = workspaceUnits($input['amount'] ?? '', 2, 'payment amount');
-                $reference = workspaceText($input['reference'] ?? '', 100, 'payment reference', true);
+                $invOrder = workspaceQuery($pdo, 'SELECT o.is_purchase FROM workspace_invoices i JOIN workspace_orders o ON o.id = i.order_id WHERE i.id = ?', [$id])->fetch();
+                $isPurchaseInv = !empty($invOrder['is_purchase']);
+                $mpesaMessage = trim((string)($input['mpesa_message'] ?? ''));
+                $parsedMpesa = $mpesaMessage !== '' ? parseOutgoingMpesaMessage($mpesaMessage) : null;
+                $rawAmount = trim((string)($input['amount'] ?? ''));
+                if ($rawAmount === '' && $parsedMpesa && $parsedMpesa['amount'] > 0) {
+                    $rawAmount = (string)$parsedMpesa['amount'];
+                }
+                $amount = workspaceUnits($rawAmount, 2, 'payment amount');
+                $rawRef = trim((string)($input['reference'] ?? ''));
+                if ($rawRef === '' && $parsedMpesa && $parsedMpesa['code'] !== '') {
+                    $rawRef = $parsedMpesa['code'];
+                }
+                $reference = workspaceText($rawRef, 100, 'payment reference', true);
                 $account = workspaceText($input['account_paid_to'] ?? '', 150, 'account paid to', true);
                 $payee = workspaceText($input['payee'] ?? '', 150, 'payee', true);
                 $paymentDate = workspaceText($input['payment_date'] ?? date('Y-m-d'), 10, 'payment date', true);
@@ -501,6 +571,14 @@ try {
                 workspaceRequire($parsed && $parsed->format('Y-m-d') === $paymentDate && $paymentDate <= date('Y-m-d'), 'Choose a valid payment date up to today.');
                 $paymentMethod = $input['method'] ?? '';
                 workspaceRequire($amount > 0 && in_array($paymentMethod, ['Cash', 'M-Pesa', 'Bank', 'Other'], true), 'Enter a positive amount and a payment method.');
+                if ($isPurchaseInv && $paymentMethod === 'M-Pesa') {
+                    workspaceRequire($mpesaMessage !== '', 'Please paste the M-Pesa confirmation message so amount used and transaction charges are recorded.');
+                }
+                $rawTxCost = trim((string)($input['transaction_cost'] ?? ''));
+                if ($rawTxCost === '' && $parsedMpesa) {
+                    $rawTxCost = (string)$parsedMpesa['transaction_cost'];
+                }
+                $txCostCents = $rawTxCost !== '' ? max(0, (int)round(floatval($rawTxCost) * 100)) : 0;
                 $pdo->beginTransaction();
                 $changed = workspaceQuery($pdo, 'UPDATE workspace_invoices SET paid_cents = paid_cents + ?
                     WHERE id = ? AND cancelled_at IS NULL AND total_cents - paid_cents >= ?', [$amount, $id, $amount]);
@@ -509,8 +587,8 @@ try {
                     WHERE invoice_id = ? AND reference = ?', [$id, $reference])->fetch();
                 workspaceRequire(!$duplicate, 'This payment reference is already recorded for the invoice.', 409);
                 workspaceQuery($pdo, 'INSERT INTO workspace_invoice_payments
-                    (invoice_id, amount_cents, method, reference, recorded_by, paid_at, account_paid_to, payee) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                    [$id, $amount, $paymentMethod, $reference, $owner, $paymentDate . date(' H:i:s'), $account, $payee]);
+                    (invoice_id, amount_cents, transaction_cost_cents, mpesa_message, method, reference, recorded_by, paid_at, account_paid_to, payee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$id, $amount, $txCostCents, $mpesaMessage, $paymentMethod, $reference, $owner, $paymentDate . date(' H:i:s'), $account, $payee]);
                 $pdo->commit();
                 break;
             default:
