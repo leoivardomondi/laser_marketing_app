@@ -1,6 +1,6 @@
 <?php
 require_once __DIR__ . '/api/config.php';
-$assetVersion = '3.38';
+$assetVersion = '3.39';
 $initUser = getBearerOrSessionUser();
 $isAuthenticated = ($initUser !== null);
 $hasInitMod = function ($modKey) use ($initUser, $isAuthenticated) {
@@ -148,6 +148,12 @@ $hasInitMod = function ($modKey) use ($initUser, $isAuthenticated) {
       </div>
 
       <div class="app-header-actions">
+        <button type="button" id="btn-refresh-app" aria-label="Refresh app" title="Refresh app" onclick="typeof App === 'undefined' || !App.refreshWindow ? window.location.reload() : App.refreshWindow(this)">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/>
+          </svg>
+          <span>Refresh</span>
+        </button>
         <!-- App Launcher Button -->
         <button type="button" onclick="Workspace.home()" aria-label="All apps" title="All apps" class="header-apps-button w-8 h-8 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer transition">
           <svg class="w-4 h-4 stroke-slate-700 stroke-2 fill-none" viewBox="0 0 24 24">

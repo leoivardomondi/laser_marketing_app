@@ -55,11 +55,28 @@ const App = {
   },
 
   initPWA: function () {
+    document.addEventListener('input', event => {
+      if (event.target.form && event.target.type !== 'search') event.target.form.dataset.edited = 'true';
+    });
+    document.addEventListener('reset', event => { delete event.target.dataset.edited; });
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(err => {
         console.log('SW registration error:', err);
       });
     }
+  },
+
+  refreshWindow: function (button) {
+    const forms = Array.from(document.forms).filter(form => form.getClientRects().length);
+    if (forms.some(form => form.dataset.saving === 'true')) {
+      this.notify('Wait for the current save to finish before refreshing.', 'warning');
+      return;
+    }
+    if (forms.some(form => form.dataset.edited === 'true') &&
+        !window.confirm('Refresh the app? Unsaved changes will be lost.')) return;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    window.location.reload();
   },
 
   getAuthHeaders: function (customHeaders = {}) {

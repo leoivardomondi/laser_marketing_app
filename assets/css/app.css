@@ -92,6 +92,18 @@ body {
 }
 
 .app-brand-wrap { flex: 1; min-width: 0; }
+.app-brand-wrap .app-brand { max-width: 100%; }
+#btn-refresh-app { min-width: 44px; gap: .4rem; padding-inline: .65rem; color: #14665e; font-size: .85rem; font-weight: 650; }
+#btn-refresh-app:disabled { cursor: progress; opacity: .65; }
+@media (max-width: 767px) {
+  #btn-refresh-app span { display: none; }
+}
+@media (max-width: 465px) {
+  #user-role-badge { display: none !important; }
+}
+@media (max-width: 380px) {
+  #user-name-display, .app-brand span { display: none !important; }
+}
 .app-brand {
   display: inline-flex;
   align-items: center;
@@ -168,11 +180,6 @@ body {
   #gps-status-pill { display: none; }
 }
 
-@media (max-width: 360px) {
-  #user-role-badge {
-    display: none !important;
-  }
-}
 
 /* Map Container with crisp border */
 #map {
