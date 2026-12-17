@@ -1,0 +1,22 @@
+# Local SQLite database & WAL journal files (auto-initialized by api/db.php)
+api/*.sqlite
+api/*.sqlite-wal
+api/*.sqlite-shm
+
+# Runtime logs & user uploads
+logs/*.log
+uploads/*
+!uploads/.gitkeep
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+.env
+
+# Private settings and generated deployment archives
+/api/config.php
+/*.zip
+/api/*.sqlite-*
+/logs/*
+!/logs/.gitkeep

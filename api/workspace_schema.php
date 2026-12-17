@@ -1,0 +1,95 @@
+<?php
+
+function initializeWorkspaceSchema(PDO $pdo, bool $sqlite): void {
+    $id = $sqlite ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT AUTO_INCREMENT PRIMARY KEY';
+    $engine = $sqlite ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_contacts (
+        id $id,
+        owner_id INT NOT NULL,
+        kind VARCHAR(12) NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        contact_person VARCHAR(150) NOT NULL DEFAULT '',
+        email VARCHAR(191) NOT NULL DEFAULT '',
+        phone VARCHAR(50) NOT NULL DEFAULT '',
+        address VARCHAR(500) NOT NULL DEFAULT ''
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_products (
+        id $id,
+        kind VARCHAR(12) NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        price_cents BIGINT NOT NULL
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_orders (
+        id $id,
+        owner_id INT NOT NULL,
+        contact_id INT NOT NULL,
+        status VARCHAR(12) NOT NULL DEFAULT 'draft',
+        revision INT NOT NULL DEFAULT 1,
+        total_cents BIGINT NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        confirmed_at DATETIME NULL,
+        FOREIGN KEY (contact_id) REFERENCES workspace_contacts(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_order_lines (
+        id $id,
+        order_id INT NOT NULL,
+        product_id INT NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        kind VARCHAR(12) NOT NULL,
+        quantity_units INT NOT NULL,
+        price_cents BIGINT NOT NULL,
+        subtotal_cents BIGINT NOT NULL,
+        FOREIGN KEY (order_id) REFERENCES workspace_orders(id),
+        FOREIGN KEY (product_id) REFERENCES workspace_products(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_invoices (
+        id $id,
+        order_id INT NOT NULL UNIQUE,
+        billing_details TEXT NOT NULL,
+        total_cents BIGINT NOT NULL,
+        paid_cents BIGINT NOT NULL DEFAULT 0,
+        issued_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (order_id) REFERENCES workspace_orders(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_invoice_payments (
+        id $id,
+        invoice_id INT NOT NULL,
+        amount_cents BIGINT NOT NULL,
+        method VARCHAR(20) NOT NULL,
+        reference VARCHAR(100) NOT NULL,
+        recorded_by INT NOT NULL,
+        paid_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (invoice_id, reference),
+        FOREIGN KEY (invoice_id) REFERENCES workspace_invoices(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_order_projects (
+        id $id,
+        order_id INT NOT NULL,
+        project_number INT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'planned',
+        UNIQUE (order_id, project_number),
+        FOREIGN KEY (order_id) REFERENCES workspace_orders(id)
+    )$engine");
+    $pdo->exec("CREATE TABLE IF NOT EXISTS workspace_project_addition_lines (
+        line_id INT PRIMARY KEY,
+        project_id INT NOT NULL,
+        FOREIGN KEY (line_id) REFERENCES workspace_order_lines(id),
+        FOREIGN KEY (project_id) REFERENCES workspace_order_projects(id)
+    )$engine");
+
+    // Carry forward project IDs and statuses from installations with one project per order.
+    $legacyTable = $sqlite
+        ? "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_projects'"
+        : "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'workspace_projects'";
+    if ($pdo->query($legacyTable)->fetchColumn()) {
+        $missing = ' FROM workspace_projects old_project
+            LEFT JOIN workspace_order_projects new_project ON new_project.id = old_project.id
+            WHERE new_project.id IS NULL';
+        if ($pdo->query('SELECT 1' . $missing . ' LIMIT 1')->fetchColumn()) {
+            $insert = $sqlite ? 'INSERT OR IGNORE' : 'INSERT IGNORE';
+            $pdo->exec("$insert INTO workspace_order_projects (id, order_id, project_number, status)
+                SELECT old_project.id, old_project.order_id, 1, old_project.status" . $missing);
+        }
+    }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "LaserTag Pro Kenya - Marketing & Sales Recorder",
+  "short_name": "LaserTag Pro",
+  "description": "Mobile-First Field Marketing, Location Pinning, Vehicle Laser Tagging Bookings & Thermal Receipt App",
+  "start_url": "index.php",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0284c7",
+  "icons": [
+    {
+      "src": "assets/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
